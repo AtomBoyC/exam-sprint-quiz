@@ -1,6 +1,6 @@
 {
   "name": "exam-sprint-quiz",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "private": true,
   "description": "极速刷题宝 ExamSprint Studio · Desktop & Web",
   "devDependencies": {

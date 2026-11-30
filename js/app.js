@@ -92,7 +92,22 @@
     return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
   }
 
-  function downloadFile(filename, content, mimeType) {
+  async function downloadFile(filename, content, mimeType, successMsg) {
+    // Inside Tauri Desktop App (macOS WKWebView / Windows / Linux), use native Save File dialog
+    if (window.__TAURI__ && window.__TAURI__.core && typeof window.__TAURI__.core.invoke === 'function') {
+      try {
+        const saved = await window.__TAURI__.core.invoke('save_export_file', {
+          filename,
+          content: String(content)
+        });
+        if (saved) showToast(successMsg || `文件已保存：${filename}`, 'success');
+        return Boolean(saved);
+      } catch (err) {
+        showToast('保存文件失败：' + err, 'error');
+        return false;
+      }
+    }
+
     const blob = new Blob([content], { type: mimeType || 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -104,6 +119,72 @@
       a.remove();
       URL.revokeObjectURL(url);
     }, 100);
+    if (successMsg) showToast(successMsg, 'success');
+    return true;
+  }
+
+  // ==================== TAURI-SAFE CUSTOM CONFIRM & PROMPT MODALS ====================
+  let pendingDialog = null;
+
+  function settleCustomDialog(confirmed) {
+    if (!pendingDialog) return;
+    const current = pendingDialog;
+    pendingDialog = null;
+    $('customDialogModal').classList.add('hidden');
+
+    if (current.mode === 'prompt') {
+      if (!confirmed) {
+        current.resolve(null);
+      } else {
+        const val = current.multiline ? $('customDialogTextarea').value : $('customDialogInput').value;
+        current.resolve(val);
+      }
+    } else {
+      current.resolve(Boolean(confirmed));
+    }
+  }
+
+  function askConfirm({ title = '请确认操作', message = '', confirmText = '确认', danger = false } = {}) {
+    if (pendingDialog) settleCustomDialog(false);
+    return new Promise((resolve) => {
+      pendingDialog = { mode: 'confirm', resolve };
+      $('customDialogTitle').textContent = title;
+      $('customDialogMessage').textContent = message;
+      $('customDialogInputWrap').classList.add('hidden');
+      const okBtn = $('customDialogOkBtn');
+      okBtn.textContent = confirmText;
+      okBtn.className = 'btn ' + (danger ? 'btn-danger' : 'btn-primary');
+      $('customDialogModal').classList.remove('hidden');
+      setTimeout(() => okBtn.focus(), 30);
+    });
+  }
+
+  function askPrompt({
+    title = '请输入内容',
+    message = '',
+    defaultValue = '',
+    confirmText = '保存',
+    multiline = false
+  } = {}) {
+    if (pendingDialog) settleCustomDialog(false);
+    return new Promise((resolve) => {
+      pendingDialog = { mode: 'prompt', multiline, resolve };
+      $('customDialogTitle').textContent = title;
+      $('customDialogMessage').textContent = message;
+      $('customDialogInputWrap').classList.remove('hidden');
+      const inp = $('customDialogInput');
+      const ta = $('customDialogTextarea');
+      inp.classList.toggle('hidden', multiline);
+      ta.classList.toggle('hidden', !multiline);
+      if (multiline) ta.value = defaultValue || '';
+      else inp.value = defaultValue || '';
+
+      const okBtn = $('customDialogOkBtn');
+      okBtn.textContent = confirmText;
+      okBtn.className = 'btn btn-primary';
+      $('customDialogModal').classList.remove('hidden');
+      setTimeout(() => (multiline ? ta : inp).focus(), 30);
+    });
   }
 
   // ==================== SUBTLE WEB AUDIO FEEDBACK ====================
@@ -1197,7 +1278,7 @@ D. MySQL
     if (state.session && state.session.currentIndex > 0) jumpToQuestion(state.session.currentIndex - 1);
   }
 
-  function goNextQuestion() {
+  async function goNextQuestion() {
     if (!state.session) return;
     stopAutoNextTimer();
     const s = state.session;
@@ -1207,7 +1288,12 @@ D. MySQL
       QuizStorage.clearSession(s.bankId);
       const wrongInRound = s.items.filter((it) => it.isCorrect === false);
       if (wrongInRound.length > 0 && s.mode !== 'exam-review') {
-        if (confirm(`🎉 本轮已完成！其中有 ${wrongInRound.length} 道题答错，是否立即开启下一轮专门强化这 ${wrongInRound.length} 道错题？`)) {
+        const retry = await askConfirm({
+          title: '🎉 本轮刷题已完成',
+          message: `本轮共有 ${wrongInRound.length} 道题答错，是否立即开启下一轮专门强化这 ${wrongInRound.length} 道错题？`,
+          confirmText: '立即强化错题'
+        });
+        if (retry) {
           const bank = getActiveBank();
           const qMap = new Map(bank.questions.map((q) => [q.id, q]));
           const retryQs = wrongInRound.map((it) => qMap.get(it.questionId)).filter(Boolean);
@@ -1243,7 +1329,13 @@ D. MySQL
       await navigator.clipboard.writeText(promptText);
       showToast('✨ AI 讲题提问词已复制！直接去粘贴给 AI 即可', 'success');
     } catch (_) {
-      prompt('请复制以下 AI 提问词：', promptText);
+      await askPrompt({
+        title: '✨ 复制 AI 讲题提问词',
+        message: '请全选复制下方提问词发送给 AI：',
+        defaultValue: promptText,
+        confirmText: '关闭',
+        multiline: true
+      });
     }
   }
 
@@ -1254,10 +1346,21 @@ D. MySQL
     try {
       text = await navigator.clipboard.readText();
     } catch (_) {
-      text = prompt('请粘贴要保存为本题解析的文本：', ctx.question.analysis || '') || '';
+      text = '';
     }
     if (!text.trim()) {
-      showToast('剪贴板内容为空', 'info');
+      const manual = await askPrompt({
+        title: '📋 录入或粘贴本题解析',
+        message: '请将 AI 生成的讲解或你整理的解析粘贴在下方：',
+        defaultValue: ctx.question.analysis || '',
+        confirmText: '保存解析',
+        multiline: true
+      });
+      if (manual === null) return;
+      text = manual;
+    }
+    if (!text.trim()) {
+      showToast('解析内容为空', 'info');
       return;
     }
     ctx.question.analysis = text.trim();
@@ -1286,12 +1389,17 @@ D. MySQL
     openModal('examConfigModal');
   }
 
-  function submitMockExam(force = false) {
+  async function submitMockExam(force = false) {
     if (!state.session || state.session.mode !== 'exam') return;
     const session = state.session;
     const unanswered = session.items.filter((it) => it.selectedKeys.length === 0 && it.userText.trim() === '').length;
     if (!force && unanswered > 0) {
-      if (!confirm(`还有 ${unanswered} 道题未作答，确认现在交卷评分吗？`)) return;
+      const ok = await askConfirm({
+        title: '⏱️ 确认提前交卷',
+        message: `还有 ${unanswered} 道题尚未作答，确认现在立即交卷评分吗？`,
+        confirmText: '立即交卷'
+      });
+      if (!ok) return;
     }
 
     stopExamTimer();
@@ -1701,6 +1809,7 @@ D. MySQL
       opsEl.classList.add('hidden');
       $('manageQuestionList').innerHTML = '';
       $('manageCountLabel').textContent = '0 题';
+      $('manageLoadMoreWrap').classList.add('hidden');
       return;
     }
 
@@ -2093,8 +2202,12 @@ D. MySQL
       examHistory: state.examHistory
     };
     const dateStr = SrsAndMerge.getLocalDateKey();
-    downloadFile(`ExamSprint_全量备份_${dateStr}.examsprint.json`, JSON.stringify(payload, null, 2), 'application/json;charset=utf-8');
-    showToast('已导出全量备份文件', 'success');
+    downloadFile(
+      `ExamSprint_全量备份_${dateStr}.examsprint.json`,
+      JSON.stringify(payload, null, 2),
+      'application/json;charset=utf-8',
+      '已导出全量备份文件'
+    );
   }
 
   async function importFullSnapshot(file) {
@@ -2190,8 +2303,12 @@ h1{margin:0;font-size:20px}.pbtn{padding:8px 16px;background:#4f46e5;color:#fff;
 <header><div><h1>${escapeHtml(bank.name)} · 错题高频速记单（共 ${wrongQs.length} 题）</h1><div style="font-size:12px;color:#6b7280">按错误频次排序 · 导出时间：${new Date().toLocaleString('zh-CN')}</div></div><button class="pbtn" onclick="window.print()">🖨️ 打印 / 另存为 PDF</button></header>
 ${itemsHtml}</body></html>`;
 
-    downloadFile(`${bank.name}_错题速记打印单.html`, html, 'text/html;charset=utf-8');
-    showToast('已导出错题打印单（打开即可打印或存为 PDF）', 'success');
+    downloadFile(
+      `${bank.name}_错题速记打印单.html`,
+      html,
+      'text/html;charset=utf-8',
+      '已导出错题打印单（打开即可打印或存为 PDF）'
+    );
   }
 
   // ==================== CMD+K GLOBAL COMMAND PALETTE ====================
@@ -2366,11 +2483,19 @@ ${itemsHtml}</body></html>`;
 
   async function deleteQuestion(qId) {
     const bank = getActiveBank();
-    if (!bank || !confirm('确定删除这道题吗？')) return;
+    if (!bank) return;
+    const ok = await askConfirm({
+      title: '🗑️ 删除题目',
+      message: '确定从当前题库中永久删除这道题吗？',
+      confirmText: '确认删除',
+      danger: true
+    });
+    if (!ok) return;
     bank.questions = bank.questions.filter((q) => q.id !== qId).map((q, i) => ({ ...q, index: i + 1 }));
     bank.updatedAt = Date.now();
     await QuizStorage.saveBanks(state.banks);
     scheduleAutoGistSync();
+    showToast('题目已删除', 'info');
     renderManage();
   }
 
@@ -2397,7 +2522,21 @@ ${itemsHtml}</body></html>`;
   function handleGlobalKeydown(e) {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
+      if (pendingDialog) settleCustomDialog(false);
       openCmdPalette();
+      return;
+    }
+
+    if (pendingDialog) {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        settleCustomDialog(false);
+      } else if (e.key === 'Enter' && !pendingDialog.multiline) {
+        e.preventDefault();
+        const isCancelFocused = e.target === $('customDialogCancelBtn') || e.target === $('customDialogCloseBtn');
+        settleCustomDialog(!isCancelFocused);
+      }
       return;
     }
 
@@ -2569,8 +2708,16 @@ ${itemsHtml}</body></html>`;
     });
 
     // Study view events
-    $('exitStudyBtn').addEventListener('click', () => {
-      if (state.session && state.session.mode === 'exam' && !confirm('正在模拟考试中，确定放弃当前进度返回工作台吗？')) return;
+    $('exitStudyBtn').addEventListener('click', async () => {
+      if (state.session && state.session.mode === 'exam') {
+        const ok = await askConfirm({
+          title: '退出模拟考试',
+          message: '正在进行限时模拟考试，退出将放弃本次考试进度，确认返回工作台吗？',
+          confirmText: '放弃并返回',
+          danger: true
+        });
+        if (!ok) return;
+      }
       switchView('home');
     });
     $('zenModeBtn').addEventListener('click', () => setZenMode(!state.zenMode));
@@ -2609,8 +2756,14 @@ ${itemsHtml}</body></html>`;
       closeMobileSheet();
       submitMockExam(false);
     });
-    $('sheetRestartBtn').addEventListener('click', () => {
-      if (state.session && confirm('确定从第 1 题重新开始本轮吗？')) {
+    $('sheetRestartBtn').addEventListener('click', async () => {
+      if (!state.session) return;
+      const ok = await askConfirm({
+        title: '🔄 重新开始本轮',
+        message: '确定从第 1 题重新开始本轮练习吗？',
+        confirmText: '重新开始'
+      });
+      if (ok) {
         closeMobileSheet();
         startStudyMode(state.session.mode);
       }
@@ -2694,12 +2847,18 @@ ${itemsHtml}</body></html>`;
     $('renameBankBtn').addEventListener('click', async () => {
       const b = getActiveBank();
       if (!b) return;
-      const name = prompt('输入新的题库名称：', b.name);
+      const name = await askPrompt({
+        title: '✏️ 重命名题库',
+        message: '请输入新的题库名称：',
+        defaultValue: b.name,
+        confirmText: '保存名称'
+      });
       if (name && name.trim()) {
         b.name = name.trim();
         b.updatedAt = Date.now();
         await QuizStorage.saveBanks(state.banks);
         scheduleAutoGistSync();
+        showToast('题库已重命名', 'success');
         renderManage();
       }
     });
@@ -2710,7 +2869,14 @@ ${itemsHtml}</body></html>`;
     $('exportWrongMdBtn').addEventListener('click', exportWrongPrintableSheet);
     $('resetProgressBtn').addEventListener('click', async () => {
       const b = getActiveBank();
-      if (!b || !confirm(`确定清空「${b.name}」的所有学习记录吗？（题目保留）`)) return;
+      if (!b) return;
+      const ok = await askConfirm({
+        title: '🔄 清空刷题记录',
+        message: `确定清空「${b.name}」的所有答题记录、错题本与斩杀状态吗？（题目本身会完整保留）`,
+        confirmText: '确认清空',
+        danger: true
+      });
+      if (!ok) return;
       state.recordsByBank[b.id] = {};
       await QuizStorage.saveRecords(state.recordsByBank);
       await QuizStorage.clearSession(b.id);
@@ -2719,7 +2885,14 @@ ${itemsHtml}</body></html>`;
     });
     $('deleteBankBtn').addEventListener('click', async () => {
       const b = getActiveBank();
-      if (!b || !confirm(`确定永久删除题库「${b.name}」吗？`)) return;
+      if (!b) return;
+      const ok = await askConfirm({
+        title: '🗑️ 删除题库',
+        message: `确定永久删除题库「${b.name}」（共 ${b.questions.length} 题）吗？此操作不可恢复。`,
+        confirmText: '永久删除',
+        danger: true
+      });
+      if (!ok) return;
       state.banks = state.banks.filter((x) => x.id !== b.id);
       state.deletedBanks[b.id] = Date.now();
       delete state.recordsByBank[b.id];
@@ -2732,6 +2905,7 @@ ${itemsHtml}</body></html>`;
         QuizStorage.saveActiveBankId(state.activeBankId)
       ]);
       scheduleAutoGistSync();
+      showToast(`已删除题库「${b.name}」`, 'success');
       renderManage();
     });
 
@@ -2811,6 +2985,12 @@ ${itemsHtml}</body></html>`;
       $('editQOptionsList').appendChild(div);
     });
     $('saveEditQuestionBtn').addEventListener('click', saveEditedQuestion);
+
+    // Custom cross-platform dialog events (Tauri WKWebView safe)
+    $('customDialogOkBtn').addEventListener('click', () => settleCustomDialog(true));
+    $('customDialogCancelBtn').addEventListener('click', () => settleCustomDialog(false));
+    $('customDialogCloseBtn').addEventListener('click', () => settleCustomDialog(false));
+    $('customDialogBackdrop').addEventListener('click', () => settleCustomDialog(false));
 
     document.querySelectorAll('[data-close-modal]').forEach((el) =>
       el.addEventListener('click', () => closeModal(el.dataset.closeModal))

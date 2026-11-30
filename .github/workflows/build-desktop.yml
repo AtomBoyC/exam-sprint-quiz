@@ -69,11 +69,18 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: v3.0.0
-          releaseName: "极速刷题宝 ExamSprint Studio v3.0.0"
+          tagName: v__VERSION__
+          releaseName: "极速刷题宝 ExamSprint Studio v__VERSION__"
           releaseBody: |
-            ## ⚡ 极速刷题宝 ExamSprint Studio v3.0.0 桌面客户端正式发布
+            ## ⚡ 极速刷题宝 ExamSprint Studio v__VERSION__ 桌面客户端正式发布
 
+            ### 🛠️ v3.0.1 桌面端交互修复
+            - **修复删除题库、清空进度、重命名题库、删除单题、交卷二次确认等按钮无响应问题**：macOS 等系统的 Tauri `WKWebView` 默认静默拦截浏览器原生 `window.confirm()` / `window.prompt()`（直接返回 `false`/`null`），现已全部升级为跨平台自定义模态确认/输入弹窗，支持键盘 `Enter` / `Esc` 快捷操作与中文输入法防误触。
+            - **新增桌面端原生「另存为」文件保存对话框**：修复桌面端 WebView 中导出题库 JSON、全量备份、错题打印单、标准模板可能无法触发下载的问题，直接调用系统原生保存面板。
+
+            ---
+
+            ### ✨ 核心特性
             专注、高颜值、离线优先的智能题库刷题桌面工作台，支持 **Excel (.xlsx) / CSV / Word (.docx) / TXT / JSON** 全格式离线导入、**7 大刷题模式（含斩杀冲刺与 SM-2 艾宾浩斯记忆复习）**、**题库查重体检**、**三套护眼主题** 以及 **GitHub 私有 Gist 多电脑无损云同步**。
 
             ### 📦 安装包下载选择指南
@@ -89,8 +96,17 @@ jobs:
     needs: build-tauri
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
       - name: Publish Draft Release as Latest Official Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release edit v3.0.0 --repo ${{ github.repository }} --draft=false --latest
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" != v* ]]; then
+            VER=$(grep -o '"version": *"[^"]*"' package.json | head -n1 | cut -d'"' -f4)
+            TAG="v${VER}"
+          fi
+          echo "Publishing release tag: $TAG"
+          gh release edit "$TAG" --repo ${{ github.repository }} --draft=false --latest

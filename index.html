@@ -898,6 +898,28 @@
     </div>
   </div>
 
+  <!-- Modal 4: Custom Cross-Platform Confirm / Prompt Dialog (100% Tauri WKWebView safe) -->
+  <div id="customDialogModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-backdrop" id="customDialogBackdrop"></div>
+    <div class="modal-box" style="max-width: 440px">
+      <div class="modal-header">
+        <h3 id="customDialogTitle">确认操作</h3>
+        <button class="icon-btn" id="customDialogCloseBtn">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="customDialogMessage" style="font-size: 0.94rem; color: var(--text-sec); line-height: 1.65; white-space: pre-wrap"></div>
+        <div id="customDialogInputWrap" class="hidden" style="margin-top: 14px">
+          <input type="text" id="customDialogInput" class="form-input" autocomplete="off" />
+          <textarea id="customDialogTextarea" class="form-textarea hidden" rows="4"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-ghost" id="customDialogCancelBtn">取消</button>
+        <button type="button" class="btn btn-primary" id="customDialogOkBtn">确定</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Scripts (classic global scripts for 100% file:// + Web + Tauri compatibility) -->
   <script src="./js/zip-reader.js"></script>
   <script src="./js/parser.js"></script>
