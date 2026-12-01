@@ -16,7 +16,7 @@
   };
 
   function normalizeText(raw) {
-    return String(raw || '')
+    return String(raw ?? '')
       .replace(/\r\n?/g, '\n')
       .replace(/\u00a0/g, ' ')
       .replace(/\u3000/g, ' ')
@@ -99,7 +99,7 @@
       if (emptyBlankIdx > item.index) continue;
 
       const jAns = normalizeJudgeAnswer(item.inner);
-      if (jAns && (hintType === 'judge' || options.length === 0)) {
+      if (jAns && (hintType === 'judge' || (!hintType && options.length === 0 && /[对错正确错误√×是否]/.test(item.inner)))) {
         const isUnambiguous = /[对错正确错误√×是否]/.test(item.inner) || item.end >= stem.length - 2;
         if (isUnambiguous) {
           const newStem = stem.slice(0, item.index) + item.open + '  ' + item.close + stem.slice(item.end);
@@ -127,7 +127,7 @@
     const analysis = normalizeText(q.analysis || '');
     const category = normalizeText(q.category || '');
     let type = q.type || null;
-    let rawAnswer = normalizeText(q.answer || '');
+    let rawAnswer = normalizeText(q.answer);
 
     let options = Array.isArray(q.options)
       ? q.options
@@ -149,7 +149,7 @@
       return true;
     });
 
-    if (isJudgeOptions(options)) {
+    if ((!type || type === 'judge') && isJudgeOptions(options)) {
       const firstIsTrue = normalizeJudgeAnswer(options[0].text) === '对';
       const ansLetters = normalizeOptionAnswerLetters(rawAnswer);
       if (ansLetters === options[0].key) rawAnswer = firstIsTrue ? '对' : '错';
@@ -161,7 +161,7 @@
       ];
     }
 
-    if (!rawAnswer) {
+    if (!rawAnswer && type !== 'fill' && type !== 'short') {
       const extracted = extractEmbeddedAnswerFromStem(stem, options, type);
       if (extracted.answer) {
         stem = extracted.stem;
@@ -173,7 +173,7 @@
     let answer = rawAnswer;
     const judgeNorm = normalizeJudgeAnswer(rawAnswer);
 
-    if (type === 'judge' || (options.length === 0 && judgeNorm && rawAnswer.length <= 5)) {
+    if (type === 'judge' || (!type && options.length === 0 && /^(对|错|正确|错误|是|否|√|×)$/u.test(rawAnswer))) {
       type = 'judge';
       options = [
         { key: '对', text: '正确' },
@@ -182,12 +182,11 @@
       if (judgeNorm) answer = judgeNorm;
       else if (/^A$/i.test(rawAnswer)) answer = '对';
       else if (/^B$/i.test(rawAnswer)) answer = '错';
-    } else if (options.length > 0) {
+    } else if (options.length > 0 && type !== 'fill' && type !== 'short') {
       const letters = normalizeOptionAnswerLetters(rawAnswer);
       if (letters) {
         answer = letters;
-        if (letters.length > 1) type = 'multiple';
-        else if (type !== 'multiple') type = 'single';
+        if (!type) type = letters.length > 1 ? 'multiple' : 'single';
       } else if (rawAnswer) {
         const matched = options.find((o) => o.text === rawAnswer);
         if (matched) answer = matched.key;
@@ -195,10 +194,13 @@
       } else if (!type) {
         type = 'single';
       }
-    } else if (!type || type === 'single' || type === 'multiple') {
+    } else if (!type) {
       type = /_{2,}|（\s*）|\(\s*\)|【\s*】/.test(stem) && answer.length <= 80 ? 'fill' : 'short';
     }
 
+    const acceptedAnswers = type === 'fill'
+      ? [...new Set((q.acceptedAnswers ?? []).map(normalizeText).filter(Boolean))]
+      : null;
     return {
       id: q.id || 'q_' + (idx + 1) + '_' + Math.random().toString(36).slice(2, 7),
       index: idx + 1,
@@ -206,6 +208,7 @@
       stem,
       options,
       answer,
+      ...(acceptedAnswers && { acceptedAnswers }),
       analysis,
       category
     };
@@ -321,13 +324,15 @@
     return { bodyText: text, answerMap: new Map(), analysisMap: new Map() };
   }
 
-  /**
-   * Question stem fingerprint for duplicate detection (strips blanks, spaces & punctuation).
-   */
   function getStemFingerprint(stem) {
-    return String(stem || '')
-      .toLowerCase()
-      .replace(/[_＿\s\u3000,，.。?？!！:：;；、()（）\[\]【】"“”'‘’\-—/\\]+/g, '');
+    return String(stem ?? '').trim();
+  }
+
+  function questionIdentity(q) {
+    return JSON.stringify([
+      q.type, getStemFingerprint(q.stem), q.options.map(o => [o.key, o.text]),
+      q.answer, q.acceptedAnswers || [], q.category || '', q.analysis || ''
+    ]);
   }
 
   /**
@@ -339,11 +344,9 @@
     const invalidOptionIndices = [];
 
     questions.forEach((q, idx) => {
-      const fp = getStemFingerprint(q.stem);
-      if (fp.length >= 4) {
-        if (!fpMap.has(fp)) fpMap.set(fp, []);
-        fpMap.get(fp).push(idx);
-      }
+      const fp = questionIdentity(q);
+      if (!fpMap.has(fp)) fpMap.set(fp, []);
+      fpMap.get(fp).push(idx);
       if (!q.answer) {
         missingAnswerIndices.push(idx + 1);
       } else if ((q.type === 'single' || q.type === 'multiple') && q.options.length > 0) {
@@ -381,26 +384,21 @@
   }
 
   /**
-   * Deduplicate questions while merging richer analysis/category from duplicates.
+   * Keep the first copy of each identical question, including its study ID.
    */
-  function deduplicateQuestions(questions) {
-    const seen = new Map();
+  function deduplicateQuestions(questions, existing = [], keepQuestion = () => false) {
+    const seen = new Set([...existing, ...questions.filter(keepQuestion)].map(questionIdentity));
     const result = [];
     let removedCount = 0;
 
     for (const q of questions) {
-      const fp = getStemFingerprint(q.stem);
-      const ansKey = String(q.answer || '').trim().toUpperCase();
-      const dedupeKey = fp.length >= 4 ? `${q.type}::${fp}::${ansKey}` : null;
+      const dedupeKey = questionIdentity(q);
 
-      if (dedupeKey && seen.has(dedupeKey)) {
-        const primary = seen.get(dedupeKey);
-        if (!primary.analysis && q.analysis) primary.analysis = q.analysis;
-        if (!primary.category && q.category) primary.category = q.category;
+      if (seen.has(dedupeKey) && !keepQuestion(q)) {
         removedCount++;
       } else {
         const copy = { ...q };
-        if (dedupeKey) seen.set(dedupeKey, copy);
+        seen.add(dedupeKey);
         result.push(copy);
       }
     }
@@ -450,6 +448,7 @@
     const rawQuestions = [];
     let current = null;
     let state = 'idle';
+    let stepNumber = 0;
     let sectionType = null;
     let sectionCategory = '';
 
@@ -457,6 +456,7 @@
       if (current && current.stem.trim()) rawQuestions.push(current);
       current = null;
       state = 'idle';
+      stepNumber = 0;
     };
 
     const sectionRe = /^(?:#{1,4}\s*)?(?:[一二三四五六七八九十]+[、.．\s]|第[一二三四五六七八九十\d]+[部分章节篇]\s*|Part\s*\d+[:.\s]+|【)(.{1,40})$/i;
@@ -484,6 +484,7 @@
         const content = anaMatch[1].trim();
         current.analysis = current.analysis ? current.analysis + '\n' + content : content;
         state = 'analysis';
+        stepNumber = /^1[.、)）]/.test(content) ? 1 : 0;
         continue;
       }
 
@@ -499,6 +500,7 @@
           state = 'answer';
         }
         if (rest) current.answer = current.answer ? current.answer + '\n' + rest : rest;
+        stepNumber = /^1[.、)）]/.test(current[state]) ? 1 : 0;
         continue;
       }
 
@@ -513,6 +515,16 @@
         const numStr = qMatch[1] || qMatch[2] || qMatch[3] || qMatch[4] || qMatch[5] || null;
         let rest = (qMatch[6] || '').trim();
         const numVal = numStr ? parseInt(numStr, 10) : null;
+        // Numbered solution steps often follow an empty 答案/解析 line.
+        // A blank line or an explicit “第 N 题” starts the next question.
+        if (current && (state === 'answer' || state === 'analysis') && qMatch[4] && lines[i - 1]?.trim()) {
+          const startsList = numVal === 1 && (!current[state].trim() || /[：:]$/.test(current[state]));
+          if (startsList || (stepNumber > 0 && numVal === stepNumber + 1)) {
+            current[state] = [current[state], line].filter(Boolean).join('\n');
+            stepNumber = numVal;
+            continue;
+          }
+        }
         const looksLikeYearOrUnit = qMatch[5] && (numVal > 1900 || /^[年个月日天元%％米克秒小时分钟万亿]/.test(rest));
         if (!looksLikeYearOrUnit) {
           pushCurrent();
@@ -853,13 +865,20 @@
           }
         }
 
+        const type = detectTypeFromLabel(item.type || item.qtype || item['题型']);
         let answer = item.answer ?? item.ans ?? item.correctAnswer ?? item['答案'] ?? item['正确答案'] ?? '';
-        if (Array.isArray(answer)) answer = answer.join('');
+        let acceptedAnswers = item.acceptedAnswers;
+        if (Array.isArray(answer) && type === 'fill') {
+          acceptedAnswers = answer.slice(1);
+          answer = answer[0] ?? '';
+        } else if (Array.isArray(answer)) answer = answer.join('');
         else if (typeof answer === 'boolean') answer = answer ? '对' : '错';
 
         return {
           id: item.id,
-          type: detectTypeFromLabel(item.type || item.qtype || item['题型']),
+          type,
+          acceptedAnswers: Array.isArray(acceptedAnswers) ? acceptedAnswers :
+            (type === 'fill' && item.id && item.index ? fillAlternatives({ answer }) : undefined),
           stem: String(stem),
           options,
           answer: String(answer),
@@ -905,20 +924,25 @@
       return { kind: 'table', bankName: baseName, sheets, activeSheetIndex: activeIdx, ...det, ...parseTableWithMapping(rows, det.mapping, det.headerRowIndex) };
     }
     if (ext === 'docx') {
-      const doc = await global.OfflineDocReader.parseDocx(buf);
-      const allTableRows = [];
-      for (const tbl of doc.tables) {
-        if (tbl.length >= 2 && tbl[0].length >= 2) allTableRows.push(...tbl);
-      }
-      const textRes = doc.text.trim() ? parseText(doc.text) : buildParseResult([]);
-      if (allTableRows.length >= 2) {
-        const det = autoDetectTableMapping(allTableRows);
-        const tblRes = parseTableWithMapping(allTableRows, det.mapping, det.headerRowIndex);
-        if (tblRes.questions.length > textRes.questions.length) {
-          return { kind: 'table', bankName: baseName, sheets: [{ name: 'Word 表格', rows: allTableRows }], activeSheetIndex: 0, ...det, ...tblRes };
+      const { blocks, warnings } = await global.OfflineDocReader.parseDocx(buf);
+      const questions = [];
+      for (const block of blocks) {
+        if (block.kind === 'text') {
+          questions.push(...parseText(block.lines.join('\n')).questions);
+        } else if (block.rows.some(row => row.length >= 2)) {
+          const det = autoDetectTableMapping(block.rows);
+          const parsed = parseTableWithMapping(block.rows, det.mapping, det.headerRowIndex);
+          if (blocks.length === 1) {
+            return { kind: 'table', bankName: baseName, sheets: [{ name: 'Word 表格', rows: block.rows }],
+              activeSheetIndex: 0, ...det, ...parsed, sourceWarnings: warnings };
+          }
+          questions.push(...parsed.questions);
+        } else {
+          questions.push(...parseText(block.rows.flat().join('\n')).questions);
         }
       }
-      return { kind: 'direct', bankName: baseName, ...textRes };
+      questions.forEach((q, i) => { q.index = i + 1; });
+      return { kind: 'direct', bankName: baseName, ...buildParseResult(questions), sourceWarnings: warnings };
     }
     if (ext === 'xls' || ext === 'doc') {
       throw new Error(`暂不支持旧版二进制 .${ext}，请用 Office / WPS / Numbers 另存为 .${ext}x 或 .csv 后上传`);
@@ -942,12 +966,19 @@
       return { isCorrect: expected === given, expected, given };
     }
     if (question.type === 'fill') {
-      const norm = (s) => String(s || '').trim().toLowerCase().replace(/[\s，,、；;。．.]+/g, ' ');
+      const norm = s => String(s ?? '').normalize('NFC').trim().replace(/\s+/g, ' ');
       const given = norm(userAnswer);
-      const candidates = String(question.answer).split(/[|｜]/).map(norm).filter(Boolean);
-      return { isCorrect: candidates.some((c) => c === given), expected: question.answer, given: userAnswer };
+      const candidates = [question.answer, ...fillAlternatives(question)];
+      return { isCorrect: candidates.some(c => norm(c) === given), expected: question.answer, given: userAnswer };
     }
     return { isCorrect: null, selfGrade: true, expected: question.answer, given: userAnswer };
+  }
+
+  function fillAlternatives(question) {
+    if (Array.isArray(question.acceptedAnswers)) return question.acceptedAnswers;
+    // Older banks used | between textual aliases. Preserve formulas and absolute values.
+    const parts = String(question.answer ?? '').split(/[|｜]/).map(s => s.trim());
+    return parts.length > 1 && parts.every(s => /^[\p{L}\p{N}]+$/u.test(s)) ? parts : [];
   }
 
   global.QuestionParser = {
@@ -962,6 +993,7 @@
     parseUploadedFile,
     finalizeQuestion,
     checkAnswer,
+    fillAlternatives,
     analyzeBankHealth,
     deduplicateQuestions,
     getStemFingerprint,

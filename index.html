@@ -86,6 +86,7 @@
 
     <!-- ==================== MAIN WORKSPACE ==================== -->
     <main class="workspace">
+      <div class="warn-banner hidden" id="storageError" role="alert"></div>
 
       <!-- ==================== VIEW 1: DASHBOARD (学习工作台) ==================== -->
       <section id="view-home" class="view active">
@@ -437,7 +438,7 @@
           <div class="res-hero">
             <div id="resultScoreCircle" class="res-score-ring pass">
               <span id="resultScoreNum" class="res-score-num">0</span>
-              <span class="res-score-unit">分</span>
+              <span id="resultScoreUnit" class="res-score-unit">客观分</span>
             </div>
             <div class="res-info">
               <h2 id="resultVerdict" class="res-verdict">模拟考试完成！</h2>
@@ -524,8 +525,8 @@
 
           <div class="dedupe-bar">
             <label class="switch-item">
-              <input type="checkbox" id="importAutoDedupeCheck" checked />
-              <span>导入时自动合并清理重复题目（保留更完整的解析与章节信息）</span>
+              <input type="checkbox" id="importAutoDedupeCheck" />
+              <span>跳过内容完全相同的题目（含选项、答案、解析和章节）</span>
             </label>
           </div>
 
@@ -654,7 +655,7 @@
         <div class="ws-topbar">
           <div>
             <h1 class="ws-title">多端云同步与偏好设置</h1>
-            <p class="ws-subtitle">无需自建服务器，使用免费私密的 GitHub Gist 或全量快照文件在多台电脑与浏览器间无损同步。</p>
+            <p class="ws-subtitle">本机刷题只需保留全量快照。需要跨设备同步时，可连接 GitHub Gist。</p>
           </div>
         </div>
 
@@ -666,7 +667,7 @@
               <span id="gistStatusBadge" class="pill pill-gray">未配置</span>
             </div>
             <p class="sync-desc">
-              只需填入一个勾选了 <code>gist</code> 权限的 GitHub Personal Access Token，系统会自动在你的账号下创建<strong>仅你自己可见的私密 Gist</strong>，在新电脑或新浏览器填入同一 Token 即可自动发现并双向增量合并题库、错题本、斩杀进度和助记笔记！
+              同步会将题库和学习记录上传至 GitHub 的 secret Gist，持有链接的人也可读取。仅本机使用时，Token 留空即可。
             </p>
 
             <div class="form-group">
@@ -692,10 +693,12 @@
             <!-- Full File Snapshot Backup -->
             <div class="snapshot-divider"></div>
             <div class="card-h">📦 全量数据文件备份与恢复（离线跨电脑迁移）</div>
-            <p class="sync-desc">一键将所有题库、错题记录、斩杀状态、活跃热力图打包为单个 <code>.examsprint.json</code> 文件，导入时同样支持无冲突增量合并。</p>
+            <p class="sync-desc">导出题库与学习记录为 <code>.examsprint.json</code>。普通合并保留本机的删除记录，误删时请选“找回已删除题库”。</p>
             <div class="sync-btn-row">
               <button class="btn btn-secondary btn-sm" id="exportSnapshotBtn">⬇️ 导出全量备份文件</button>
               <button class="btn btn-secondary btn-sm" id="importSnapshotBtn">⬆️ 导入合并备份文件</button>
+              <button class="btn btn-secondary btn-sm" id="recoverSnapshotBtn">找回已删除题库</button>
+              <input type="file" id="recoverSnapshotInput" accept=".json" hidden />
               <input type="file" id="snapshotFileInput" accept=".json" hidden />
             </div>
           </div>
@@ -883,8 +886,12 @@
           <div id="editQOptionsList" class="edit-opts-list"></div>
         </div>
         <div class="form-group">
-          <label for="editQAnswer">标准答案（单选 A / 多选 ABC / 判断 对或错 / 填空多解用 | 分隔）</label>
-          <input type="text" id="editQAnswer" class="form-input" placeholder="如：A 或 ABC 或 对" />
+          <label for="editQAnswer">标准答案</label>
+          <textarea id="editQAnswer" class="form-textarea" rows="2" placeholder="单选 A、多选 ABC、判断 对或错，也可填写公式或解题步骤"></textarea>
+        </div>
+        <div class="form-group hidden" id="editFillAliasesGroup">
+          <label for="editFillAliases">填空题的其他正确答案（可选，每行一个）</label>
+          <textarea id="editFillAliases" class="form-textarea" rows="2"></textarea>
         </div>
         <div class="form-group">
           <label for="editQAnalysis">答案解析（可选）</label>

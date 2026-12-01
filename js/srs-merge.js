@@ -72,7 +72,7 @@
    * Check whether a question is currently due for spaced-repetition review.
    */
   function isQuestionDue(rec, now = Date.now()) {
-    if (!rec || !rec.attempts || rec.mastered) return false;
+    if (!rec || !rec.attempts) return false;
     if (!rec.nextReviewAt) return rec.inWrongBook;
     return rec.nextReviewAt <= now;
   }
@@ -82,8 +82,8 @@
    */
   function getRetentionStage(rec, now = Date.now()) {
     if (!rec || !rec.attempts) return 'new';
-    if (rec.mastered) return 'mastered';
     if (isQuestionDue(rec, now)) return 'due';
+    if (rec.mastered) return 'mastered';
     if ((rec.srsReps || 0) >= 2) return 'consolidated';
     return 'learning';
   }
@@ -107,26 +107,11 @@
 
     const lTime = Number(localRec.updatedAt) || 0;
     const rTime = Number(remoteRec.updatedAt) || 0;
-    const winner = lTime >= rTime ? localRec : remoteRec;
-    const older = lTime >= rTime ? remoteRec : localRec;
-
-    return {
-      attempts: Math.max(Number(localRec.attempts) || 0, Number(remoteRec.attempts) || 0),
-      correct: Math.max(Number(localRec.correct) || 0, Number(remoteRec.correct) || 0),
-      wrong: Math.max(Number(localRec.wrong) || 0, Number(remoteRec.wrong) || 0),
-      streak: Number(winner.streak) || 0,
-      inWrongBook: Boolean(winner.inWrongBook),
-      mastered: Boolean(winner.mastered),
-      bookmarked: Boolean(winner.bookmarked),
-      note: winner.note !== undefined && winner.note !== '' ? winner.note : older.note || '',
-      lastAnswer: winner.lastAnswer || older.lastAnswer || '',
-      lastCorrect: winner.lastCorrect !== undefined ? winner.lastCorrect : older.lastCorrect,
-      srsReps: Number(winner.srsReps) || 0,
-      srsEase: Number(winner.srsEase) || 2.5,
-      srsIntervalMin: Number(winner.srsIntervalMin) || 0,
-      nextReviewAt: Number(winner.nextReviewAt) || 0,
-      updatedAt: Math.max(lTime, rTime)
-    };
+    // A correction or a cleared note is one edit. Keep its counters and schedule together.
+    const winner = lTime === rTime
+      ? (Number(localRec.attempts || 0) >= Number(remoteRec.attempts || 0) ? localRec : remoteRec)
+      : (lTime > rTime ? localRec : remoteRec);
+    return { ...createEmptyRecord(), ...winner };
   }
 
   function mergeRecordMaps(localMap = {}, remoteMap = {}) {
@@ -224,7 +209,56 @@
     };
   }
 
+  function validateSnapshot(data) {
+    const object = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+    const safeId = id => typeof id === 'string' && id.length > 0 && !(id in Object.prototype);
+    const number = n => Number.isFinite(n) && n >= 0;
+    function requireValue(ok, field) {
+      if (!ok) throw new Error('备份数据格式不正确：' + field);
+    }
+    function checkMap(map, field, check) {
+      if (map === undefined) return;
+      requireValue(object(map), field);
+      for (const [id, value] of Object.entries(map)) {
+        requireValue(safeId(id) && check(value), field);
+      }
+    }
+    requireValue(object(data) && Array.isArray(data.banks), '题库列表');
+    requireValue(data.version == null || [1, 2, 3].includes(data.version), '版本');
+    const ids = new Set();
+    for (const bank of data.banks) {
+      requireValue(object(bank) && safeId(bank.id) && !ids.has(bank.id) && typeof bank.name === 'string' && Array.isArray(bank.questions), '题库');
+      ids.add(bank.id);
+      const questionIds = new Set();
+      for (const q of bank.questions) {
+        requireValue(object(q) && safeId(q.id) && !questionIds.has(q.id) &&
+          ['single','multiple','judge','fill','short'].includes(q.type) &&
+          (q.index === undefined || Number.isSafeInteger(q.index)) &&
+          [q.stem, q.answer].every(v => typeof v === 'string') &&
+          [q.analysis, q.category].every(v => v === undefined || typeof v === 'string') &&
+          Array.isArray(q.options) && q.options.every(o => object(o) && typeof o.key === 'string' && typeof o.text === 'string') &&
+          (q.acceptedAnswers === undefined || (Array.isArray(q.acceptedAnswers) && q.acceptedAnswers.every(v => typeof v === 'string'))),
+        '题目（' + bank.name + '）');
+        questionIds.add(q.id);
+      }
+    }
+    checkMap(data.deletedBanks, '删除记录', number);
+    checkMap(data.recordsByBank, '答题记录', map => {
+      if (!object(map)) return false;
+      checkMap(map, '单题记录', r => object(r) &&
+        ['attempts','correct','wrong','streak','srsReps','srsEase','srsIntervalMin','nextReviewAt','updatedAt'].every(k => r[k] === undefined || number(r[k])) &&
+        (r.note === undefined || typeof r.note === 'string'));
+      return true;
+    });
+    checkMap(data.dailyStats, '每日统计', d => object(d) && number(d.answered) && number(d.correct));
+    requireValue(data.examHistory === undefined || (Array.isArray(data.examHistory) && data.examHistory.every(h =>
+      object(h) && safeId(h.bankId) && number(h.date) && (number(h.score) || h.score === null))), '模考成绩');
+    return data;
+  }
+
   global.SrsAndMerge = {
+    validateSnapshot,
+    isRecordEmpty,
     DAY_MS,
     createEmptyRecord,
     updateSrsSchedule,

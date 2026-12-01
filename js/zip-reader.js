@@ -421,40 +421,70 @@
     return { sheets };
   }
 
-  function extractWordParagraphText(pInner) {
-    const cleaned = pInner
-      .replace(/<(?:\w+:)?del\b[\s\S]*?<\/(?:\w+:)?del>/g, '')
-      .replace(/<(?:\w+:)?(?:br|cr)\b[^>]*\/?>/g, '<w:t>\n</w:t>')
-      .replace(/<(?:\w+:)?tab\b[^>]*\/?>/g, '<w:t>\t</w:t>');
-    return extractAllTagTexts(cleaned, 't');
-  }
-
   async function parseDocx(arrayBuffer) {
     const zip = await readZipEntries(arrayBuffer);
-    const docXml = await zip.getText('word/document.xml');
-    if (!docXml) throw new Error('Word 文档未找到 word/document.xml，请确认为 .docx 格式');
+    const xml = await zip.getText('word/document.xml');
+    if (!xml) throw new Error('Word 文件中找不到正文');
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    const body = doc.getElementsByTagNameNS('*', 'body')[0];
+    if (!body || doc.getElementsByTagName('parsererror').length) throw new Error('Word 正文格式有误');
+    const warnings = new Set();
+    const mathNamespaces = new Set([
+      'http://schemas.openxmlformats.org/officeDocument/2006/math',
+      'http://purl.oclc.org/ooxml/officeDocument/math'
+    ]);
 
-    const tables = [];
-    for (const tb of extractBlocks(docXml, 'tbl')) {
-      const tblRows = [];
-      for (const tr of extractBlocks(tb.inner, 'tr')) {
-        const cells = extractBlocks(tr.inner, 'tc').map((tc) =>
-          extractBlocks(tc.inner, 'p')
-            .map((p) => extractWordParagraphText(p.inner).trim())
-            .filter(Boolean)
-            .join('\n')
-        );
-        if (cells.some((c) => c !== '')) tblRows.push(cells);
+    function group(s) {
+      return /^[\p{L}\p{N}.]+$/u.test(s) ? s : '(' + s + ')';
+    }
+    function readInline(node) {
+      const tag = node.localName;
+      if (tag === 'del' || tag.endsWith('Pr')) return '';
+      if (tag === 't') return node.textContent;
+      if (tag === 'br' || tag === 'cr') return '\n';
+      if (tag === 'tab') return '\t';
+      if (tag === 'drawing' || tag === 'pict' || tag === 'object') {
+        warnings.add('文档含插图或嵌入对象，请对照原稿补充标记处的内容。');
+        return '【插图或对象见原稿】';
       }
-      if (tblRows.length > 0) tables.push(tblRows);
+      const children = Array.from(node.children);
+      if (mathNamespaces.has(node.namespaceURI)) {
+        const part = name => children.filter(c => c.localName === name).map(readInline).join('');
+        if (tag === 'f') return group(part('num')) + '/' + group(part('den'));
+        if (tag === 'sSup') return group(part('e')) + '^' + group(part('sup'));
+        if (tag === 'sSub') return group(part('e')) + '_' + group(part('sub'));
+        if (tag === 'sSubSup') return group(part('e')) + '_' + group(part('sub')) + '^' + group(part('sup'));
+        if (!['oMathPara','oMath','r','num','den','e','sub','sup'].includes(tag)) {
+          warnings.add('部分 Word 公式需要人工核对，请按标记对照原稿。');
+          return '【公式见原稿】';
+        }
+      }
+      return children.map(readInline).join('');
     }
 
-    const withoutTables = docXml.replace(/<(?:\w+:)?tbl\b[\s\S]*?<\/(?:\w+:)?tbl>/g, '');
-    const paragraphs = extractBlocks(withoutTables, 'p')
-      .map((p) => extractWordParagraphText(p.inner).trim())
-      .filter(Boolean);
-
-    return { text: paragraphs.join('\n'), paragraphs, tables };
+    const blocks = [];
+    function visit(node) {
+      if (node.localName === 'p') {
+        const text = readInline(node).trim();
+        if (!text) return;
+        const last = blocks[blocks.length - 1];
+        if (last?.kind === 'text') last.lines.push(text);
+        else blocks.push({ kind: 'text', lines: [text] });
+      } else if (node.localName === 'tbl') {
+        const rows = Array.from(node.children).filter(n => n.localName === 'tr').map(row =>
+          Array.from(row.children).filter(n => n.localName === 'tc').map(cell =>
+            Array.from(cell.getElementsByTagNameNS('*', 'p')).map(readInline).join('\n').trim()
+          )
+        ).filter(row => row.some(Boolean));
+        if (rows.length) blocks.push({ kind: 'table', rows });
+      } else if (node.localName !== 'del') {
+        Array.from(node.children).forEach(visit);
+      }
+    }
+    visit(body);
+    const paragraphs = blocks.filter(b => b.kind === 'text').flatMap(b => b.lines);
+    const tables = blocks.filter(b => b.kind === 'table').map(b => b.rows);
+    return { blocks, warnings: [...warnings], paragraphs, tables, text: paragraphs.join('\n') };
   }
 
   global.OfflineDocReader = {

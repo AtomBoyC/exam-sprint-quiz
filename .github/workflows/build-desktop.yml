@@ -46,6 +46,9 @@ jobs:
         with:
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
+      - name: Test question imports, scoring and storage
+        run: npm test
+
       - name: Rust build cache
         uses: swatinem/rust-cache@v2
         with:
@@ -72,22 +75,17 @@ jobs:
           tagName: v__VERSION__
           releaseName: "极速刷题宝 ExamSprint Studio v__VERSION__"
           releaseBody: |
-            ## ⚡ 极速刷题宝 ExamSprint Studio v__VERSION__ 桌面客户端正式发布
+            ## v3.0.2 本地题库与刷题修复
 
-            ### 🛠️ v3.0.1 桌面端交互修复
-            - **修复删除题库、清空进度、重命名题库、删除单题、交卷二次确认等按钮无响应问题**：macOS 等系统的 Tauri `WKWebView` 默认静默拦截浏览器原生 `window.confirm()` / `window.prompt()`（直接返回 `false`/`null`），现已全部升级为跨平台自定义模态确认/输入弹窗，支持键盘 `Enter` / `Esc` 快捷操作与中文输入法防误触。
-            - **新增桌面端原生「另存为」文件保存对话框**：修复桌面端 WebView 中导出题库 JSON、全量备份、错题打印单、标准模板可能无法触发下载的问题，直接调用系统原生保存面板。
+            - 填空保留大小写、数学符号和显式题型，支持单独填写多个正确答案。
+            - 导入默认保留全部题目，可手动跳过完全相同的内容。Word 导入按顺序读取正文和表格，保留分数和上下标，对复杂公式和插图给出提示。
+            - 两个窗口分别新增题库时均可保存；同时修改同一题库发生冲突时会提示。误删题库可通过全量备份找回。
+            - 间隔复习按到期日出题。填空改判会一并更新续刷和统计。模考显示客观得分与需人工核对的题数。
+            - 延续 v3.0.1 的系统“另存为”窗口和应用内确认对话框。
 
-            ---
+            macOS 请选择 Universal DMG。Windows 64 位可选 Setup EXE 或 MSI，Linux 提供 AppImage、DEB 和 RPM。已有题库的用户可先在“云同步与偏好”导出全量备份。
 
-            ### ✨ 核心特性
-            专注、高颜值、离线优先的智能题库刷题桌面工作台，支持 **Excel (.xlsx) / CSV / Word (.docx) / TXT / JSON** 全格式离线导入、**7 大刷题模式（含斩杀冲刺与 SM-2 艾宾浩斯记忆复习）**、**题库查重体检**、**三套护眼主题** 以及 **GitHub 私有 Gist 多电脑无损云同步**。
-
-            ### 📦 安装包下载选择指南
-            - **🍎 macOS（苹果 M1/M2/M3/M4 与 Intel 通用）**：下载 **`.dmg`** 文件双击拖入应用程序（首次打开未签名开源应用若提示无法验证开发者，前往「系统设置 → 隐私与安全性」底部点「仍要打开」，或终端运行 `xattr -cr /Applications/ExamSprintQuiz.app`）。
-            - **🪟 Windows 10 / 11 (64位)**：推荐下载 **`_x64-setup.exe`** 或 **`.msi`** 安装包直接运行。
-            - **🐧 Linux (Ubuntu / Debian)**：下载 **`.AppImage`**（赋予执行权限即可运行）或 **`.deb`** 安装包。
-            - **🌐 在线网页版**：https://atomboyc.github.io/exam-sprint-quiz/
+            [在线刷题页](https://atomboyc.github.io/exam-sprint-quiz/)
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}

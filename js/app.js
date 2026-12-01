@@ -37,6 +37,7 @@
     examHistory: [],
     settings: { ...QuizStorage.DEFAULT_SETTINGS },
     activeBankId: null,
+    storageFailed: false,
     currentView: 'home',
 
     zenMode: false,
@@ -241,12 +242,11 @@
     return map[qId];
   }
 
-  function recordDailyActivity(isCorrect) {
-    const key = SrsAndMerge.getLocalDateKey();
+  function recordDailyActivity(isCorrect, now) {
+    const key = SrsAndMerge.getLocalDateKey(now);
     if (!state.dailyStats[key]) state.dailyStats[key] = { answered: 0, correct: 0 };
     state.dailyStats[key].answered += 1;
     if (isCorrect) state.dailyStats[key].correct += 1;
-    QuizStorage.saveDailyStats(state.dailyStats);
   }
 
   // ==================== BUILT-IN DEMO BANK ====================
@@ -1171,44 +1171,51 @@ D. MySQL
     else gradeCurrentObjective();
   }
 
-  function applyOutcome(ctx, isCorrect, givenStr) {
+  function updateStudyRecord(record, isCorrect, answer, mode, now) {
+    record.attempts = (record.attempts || 0) + 1;
+    record.lastAnswer = answer;
+    record.lastCorrect = isCorrect;
+    record.updatedAt = now;
+    SrsAndMerge.updateSrsSchedule(record, isCorrect, now);
+    if (isCorrect) {
+      record.correct = (record.correct || 0) + 1;
+      record.streak = (record.streak || 0) + 1;
+      if (record.streak >= (state.settings.masteryStreakTarget || 1)) record.mastered = true;
+      if (mode === 'wrong' && state.settings.autoRemoveWrongOnCorrect) record.inWrongBook = false;
+    } else {
+      record.wrong = (record.wrong || 0) + 1;
+      record.streak = 0;
+      record.mastered = false;
+      record.inWrongBook = true;
+    }
+  }
+
+  function savePracticeProgress(session) {
+    return QuizStorage.saveState({
+      recordsByBank: state.recordsByBank,
+      dailyStats: state.dailyStats,
+      ['session_' + session.bankId]: session
+    });
+  }
+
+  async function applyOutcome(ctx, isCorrect, givenStr) {
     const { session, item, question, record } = ctx;
+    if (item.submitted) return;
     item.submitted = true;
     item.isCorrect = isCorrect;
-
     if (isCorrect !== null) {
-      playFeedbackChime(isCorrect);
-      recordDailyActivity(isCorrect);
-
       const now = Date.now();
-      record.attempts = (record.attempts || 0) + 1;
-      record.lastAnswer = givenStr;
-      record.lastCorrect = isCorrect;
-      record.updatedAt = now;
-      SrsAndMerge.updateSrsSchedule(record, isCorrect, now);
-
-      if (isCorrect) {
-        record.correct = (record.correct || 0) + 1;
-        record.streak = (record.streak || 0) + 1;
-        if (record.streak >= (state.settings.masteryStreakTarget || 1)) {
-          record.mastered = true;
-        }
-        if (session.mode === 'wrong' && state.settings.autoRemoveWrongOnCorrect && record.inWrongBook) {
-          record.inWrongBook = false;
-          showToast('🎉 答对！已自动移出错题本', 'success');
-        }
-      } else {
-        record.wrong = (record.wrong || 0) + 1;
-        record.streak = 0;
-        record.mastered = false;
-        record.inWrongBook = true;
+      if (question.type === 'fill' && !isCorrect) {
+        item.beforeGrading = { ...record };
+        item.gradedAt = now;
       }
-
-      QuizStorage.saveRecords(state.recordsByBank);
-      scheduleAutoGistSync();
+      playFeedbackChime(isCorrect);
+      recordDailyActivity(isCorrect, now);
+      updateStudyRecord(record, isCorrect, givenStr, session.mode, now);
     }
-
-    persistCurrentSession();
+    await savePracticeProgress(session);
+    scheduleAutoGistSync();
+    if (state.currentView !== 'study' || state.session !== session || getCurrentContext()?.item !== item) return;
     renderStudyView();
 
     if (
@@ -1248,19 +1255,30 @@ D. MySQL
     applyOutcome(ctx, isRight, ctx.item.userText || (isRight ? '自评掌握' : '自评未掌握'));
   }
 
-  function overrideLastWrongAsCorrect() {
+  async function overrideLastWrongAsCorrect() {
     const ctx = getCurrentContext();
     if (!ctx || ctx.item.isCorrect !== false) return;
-    const { item, record } = ctx;
+    const { session, item, record } = ctx;
+    const before = item.beforeGrading;
+    if (record.lastCorrect !== false || (before && record.attempts !== before.attempts + 1)) {
+      showToast('这道题已有更新的作答记录，请重新练习。', 'info');
+      return;
+    }
+    const gradedAt = item.gradedAt || record.updatedAt;
+    if (before) {
+      for (const key of ['streak', 'mastered', 'inWrongBook', 'srsReps', 'srsEase', 'srsIntervalMin', 'nextReviewAt']) {
+        record[key] = before[key];
+      }
+    }
+    record.wrong = Math.max(0, record.wrong - 1);
+    record.attempts--;
+    if (!before && record.wrong === 0) record.inWrongBook = false;
+    updateStudyRecord(record, true, item.userText, session.mode, Date.now());
+    const day = state.dailyStats[SrsAndMerge.getLocalDateKey(gradedAt)];
+    if (day) day.correct = Math.min(day.answered, day.correct + 1);
     item.isCorrect = true;
-    record.wrong = Math.max(0, (record.wrong || 1) - 1);
-    record.correct = (record.correct || 0) + 1;
-    record.streak = (record.streak || 0) + 1;
-    if (record.streak >= (state.settings.masteryStreakTarget || 1)) record.mastered = true;
-    if (record.wrong === 0) record.inWrongBook = false;
-    SrsAndMerge.updateSrsSchedule(record, true);
-    record.updatedAt = Date.now();
-    QuizStorage.saveRecords(state.recordsByBank);
+    delete item.beforeGrading;
+    await savePracticeProgress(session);
     scheduleAutoGistSync();
     showToast('已更正为答对 ✓', 'success');
     renderStudyView();
@@ -1390,7 +1408,7 @@ D. MySQL
   }
 
   async function submitMockExam(force = false) {
-    if (!state.session || state.session.mode !== 'exam') return;
+    if (!state.session || state.session.mode !== 'exam' || state.session.finished) return;
     const session = state.session;
     const unanswered = session.items.filter((it) => it.selectedKeys.length === 0 && it.userText.trim() === '').length;
     if (!force && unanswered > 0) {
@@ -1401,7 +1419,9 @@ D. MySQL
       });
       if (!ok) return;
     }
-
+    if (session !== state.session || session.finished) return;
+    session.finished = true;
+    if (force && pendingDialog) settleCustomDialog(false);
     stopExamTimer();
     const bank = state.banks.find((b) => b.id === session.bankId);
     const qMap = new Map(bank.questions.map((q) => [q.id, q]));
@@ -1413,15 +1433,19 @@ D. MySQL
     for (const item of session.items) {
       const q = qMap.get(item.questionId);
       if (!q) continue;
-      if (!byType[q.type]) byType[q.type] = { total: 0, correct: 0 };
+      if (!byType[q.type]) byType[q.type] = { total: 0, gradable: 0, correct: 0 };
       byType[q.type].total++;
 
       const hasAns = item.selectedKeys.length > 0 || item.userText.trim() !== '';
+      const canGrade = q.type !== 'short' && Boolean(q.answer);
+      if (canGrade) {
+        gradable++;
+        byType[q.type].gradable++;
+      }
       if (!hasAns) {
         unans++;
         item.submitted = false;
-        item.isCorrect = false;
-        if (q.type !== 'short' && q.answer) gradable++;
+        item.isCorrect = canGrade ? false : null;
         continue;
       }
 
@@ -1431,34 +1455,21 @@ D. MySQL
       else if (q.type === 'judge') given = item.selectedKeys[0];
 
       const res = QuestionParser.checkAnswer(q, given);
-      const rec = getQuestionRecord(bank.id, q.id);
-
-      if (res.isCorrect === true) {
-        item.isCorrect = true;
-        correct++; gradable++; byType[q.type].correct++;
-        rec.attempts++; rec.correct++; rec.streak++;
-        if (rec.streak >= (state.settings.masteryStreakTarget || 1)) rec.mastered = true;
-        SrsAndMerge.updateSrsSchedule(rec, true, now);
-        rec.updatedAt = now;
-        recordDailyActivity(true);
-      } else if (res.isCorrect === false) {
-        item.isCorrect = false;
-        wrong++; gradable++;
-        rec.attempts++; rec.wrong++; rec.streak = 0;
-        rec.mastered = false; rec.inWrongBook = true;
-        SrsAndMerge.updateSrsSchedule(rec, false, now);
-        rec.updatedAt = now;
-        recordDailyActivity(false);
-      }
+      item.isCorrect = res.isCorrect;
+      if (res.isCorrect === null) continue;
+      if (res.isCorrect) { correct++; byType[q.type].correct++; }
+      else wrong++;
+      updateStudyRecord(getQuestionRecord(bank.id, q.id), res.isCorrect, given, 'exam', now);
+      recordDailyActivity(res.isCorrect, now);
     }
 
-    QuizStorage.saveRecords(state.recordsByBank);
-    const score = gradable > 0 ? Math.round((correct / gradable) * 100) : 100;
+    const score = gradable > 0 ? Math.round((correct / gradable) * 100) : null;
     const elapsedSec = Math.max(1, session.examDurationSec - session.examRemainingSec);
 
     state.lastExamResult = {
       bankId: bank.id,
       score,
+      gradable,
       total: session.items.length,
       correct,
       wrong,
@@ -1473,12 +1484,13 @@ D. MySQL
       bankId: bank.id,
       date: now,
       score,
+      gradable,
       total: session.items.length,
       correct,
       elapsedSec
     });
     state.examHistory = state.examHistory.slice(0, 60);
-    QuizStorage.saveExamHistory(state.examHistory);
+    await QuizStorage.saveState({ recordsByBank: state.recordsByBank, dailyStats: state.dailyStats, examHistory: state.examHistory });
     scheduleAutoGistSync();
 
     renderExamResultView();
@@ -1488,14 +1500,17 @@ D. MySQL
   function renderExamResultView() {
     const r = state.lastExamResult;
     if (!r) return;
-    $('resultScoreCircle').className = 'res-score-ring ' + (r.score >= 60 ? 'pass' : 'fail');
-    $('resultScoreNum').textContent = r.score;
+    $('resultScoreCircle').className = 'res-score-ring ' + (r.score === null ? '' : r.score >= 60 ? 'pass' : 'fail');
+    $('resultScoreNum').textContent = r.score ?? '—';
+    $('resultScoreUnit').textContent = r.score === null ? '无自动评分' : '客观分';
 
     let verdict = '继续稳扎稳打，把错题复盘一遍提升最快！';
     if (r.score >= 90) verdict = '🔥 高分通关水准！状态极佳！';
     else if (r.score >= 75) verdict = '👏 发挥优秀！扫清少量盲点即可冲满分！';
     else if (r.score >= 60) verdict = '✅ 顺利达标！建议立刻复盘下方错题巩固！';
 
+    if (r.score === null) verdict = '本卷需要人工核对，可在全部复盘中查看参考答案。';
+    else if (r.gradable !== r.total) verdict = `客观题答对 ${r.correct} / ${r.gradable}，另有 ${r.total - r.gradable} 题需人工核对。`;
     $('resultVerdict').textContent = verdict;
     $('resCorrectCount').textContent = r.correct;
     $('resWrongCount').textContent = r.wrong;
@@ -1504,12 +1519,12 @@ D. MySQL
 
     $('resultTypeTable').innerHTML = Object.entries(r.byType)
       .map(([type, st]) => {
-        const pct = st.total > 0 ? Math.round((st.correct / st.total) * 100) : 0;
+        const pct = st.gradable ? Math.round((st.correct / st.gradable) * 100) : 0;
         return `
           <div class="type-stat-row">
-            <strong>${TYPE_LABELS[type] || type}</strong>
+            <strong>${escapeHtml(TYPE_LABELS[type] || type)}</strong>
             <div class="type-bar"><div class="type-bar-fill" style="width:${pct}%"></div></div>
-            <span style="text-align:right">${st.correct} / ${st.total} (${pct}%)</span>
+            <span style="text-align:right">${st.gradable ? `${st.correct} / ${st.gradable}（${pct}%）` : ''}${st.total > st.gradable ? ` ${st.total - st.gradable} 题人工核对` : ''}</span>
           </div>`;
       })
       .join('');
@@ -1597,9 +1612,10 @@ D. MySQL
     $('previewStatsBadges').innerHTML = badges.join('');
 
     const warnBox = $('previewWarnings');
-    if (draft.warnings && draft.warnings.length > 0) {
+    const warnings = [...(draft.sourceWarnings || []), ...(draft.warnings || [])];
+    if (warnings.length > 0) {
       warnBox.classList.remove('hidden');
-      warnBox.innerHTML = draft.warnings.map((w) => `<div>⚠️ ${escapeHtml(w)}</div>`).join('');
+      warnBox.innerHTML = warnings.map((w) => `<div>⚠️ ${escapeHtml(w)}</div>`).join('');
     } else {
       warnBox.classList.add('hidden');
     }
@@ -1639,7 +1655,7 @@ D. MySQL
               return `
                 <div class="preview-q-item">
                   <div style="display:flex;gap:8px;margin-bottom:4px">
-                    <span class="pill pill-blue">#${i + 1} ${TYPE_LABELS[q.type] || q.type}</span>
+                    <span class="pill pill-blue">#${i + 1} ${escapeHtml(TYPE_LABELS[q.type] || q.type)}</span>
                     ${q.category ? `<span class="pill pill-gray">${escapeHtml(q.category)}</span>` : ''}
                   </div>
                   <div style="font-weight:600">${escapeHtml(q.stem)}</div>
@@ -1718,51 +1734,31 @@ D. MySQL
 
   async function commitImport(appendToCurrent = false) {
     const draft = state.importDraft;
-    if (!draft || !draft.questions || draft.questions.length === 0) return;
-
-    let finalQs = draft.questions;
-    let dedupeMsg = '';
-    if ($('importAutoDedupeCheck').checked) {
-      const dd = QuestionParser.deduplicateQuestions(finalQs);
-      finalQs = dd.questions;
-      if (dd.removedCount > 0) dedupeMsg = `（已自动合并清理 ${dd.removedCount} 道重复题）`;
-    }
-
+    if (!draft?.questions.length || draft.saving) return;
+    const current = appendToCurrent ? getActiveBank() : null;
+    const existing = current?.questions || [];
+    const dedupe = $('importAutoDedupeCheck').checked;
+    const questions = dedupe ? QuestionParser.deduplicateQuestions(draft.questions, existing).questions : draft.questions;
+    const skipped = draft.questions.length - questions.length;
     const now = Date.now();
-    if (appendToCurrent && getActiveBank()) {
-      const bank = getActiveBank();
-      const combined = bank.questions.concat(
-        finalQs.map((q, i) => ({
-          ...q,
-          id: 'q_' + now + '_' + i + '_' + Math.random().toString(36).slice(2, 6)
-        }))
-      );
-      const cleaned = $('importAutoDedupeCheck').checked
-        ? QuestionParser.deduplicateQuestions(combined).questions
-        : combined.map((q, idx) => ({ ...q, index: idx + 1 }));
-      bank.questions = cleaned;
-      bank.updatedAt = now;
-      await QuizStorage.saveBanks(state.banks);
-      showToast(`已成功追加到「${bank.name}」${dedupeMsg}`, 'success');
-    } else {
-      const bankName = $('importBankNameInput').value.trim() || draft.bankName || '我的题库';
-      const newBank = {
-        id: 'bank_' + now + '_' + Math.random().toString(36).slice(2, 6),
-        name: bankName,
-        createdAt: now,
-        updatedAt: now,
-        questions: finalQs.map((q, i) => ({
-          ...q,
-          id: 'q_' + (i + 1) + '_' + Math.random().toString(36).slice(2, 7),
-          index: i + 1
-        }))
-      };
-      state.banks.unshift(newBank);
-      state.activeBankId = newBank.id;
-      await QuizStorage.saveBanks(state.banks);
-      await QuizStorage.saveActiveBankId(state.activeBankId);
-      showToast(`🎉 成功导入「${bankName}」共 ${newBank.questions.length} 题${dedupeMsg}`, 'success');
+    const additions = questions.map((q, i) => ({
+      ...q, id: 'q_' + now + '_' + i + '_' + Math.random().toString(36).slice(2, 7), index: existing.length + i + 1
+    }));
+    const bank = current ? { ...current, updatedAt: now, questions: existing.concat(additions) } : {
+      id: 'bank_' + now + '_' + Math.random().toString(36).slice(2, 6),
+      name: $('importBankNameInput').value.trim() || draft.bankName || '我的题库',
+      createdAt: now, updatedAt: now, questions: additions
+    };
+    const banks = current ? state.banks.map(b => b.id === bank.id ? bank : b) : [bank, ...state.banks];
+    draft.saving = true;
+    try {
+      await QuizStorage.saveState({ banks, activeBankId: bank.id });
+    } finally {
+      draft.saving = false;
     }
+    state.banks = banks;
+    state.activeBankId = bank.id;
+    showToast(`已导入 ${additions.length} 题到「${bank.name}」${skipped ? `，跳过 ${skipped} 道完全重复题` : ''}`, 'success');
 
     scheduleAutoGistSync();
     state.importDraft = null;
@@ -1877,12 +1873,17 @@ D. MySQL
       const ddBtn = $('dedupeNowBtn');
       if (ddBtn) {
         ddBtn.addEventListener('click', async () => {
-          const res = QuestionParser.deduplicateQuestions(bank.questions);
-          bank.questions = res.questions;
-          bank.updatedAt = Date.now();
-          await QuizStorage.saveBanks(state.banks);
+          const records = getBankRecords(bank.id);
+          const res = QuestionParser.deduplicateQuestions(bank.questions, [], q => !SrsAndMerge.isRecordEmpty(records[q.id]));
+          if (!res.removedCount) {
+            showToast('重复题均有学习记录，已保留。');
+            return;
+          }
+          const banks = state.banks.map(b => b.id === bank.id ? { ...b, questions: res.questions, updatedAt: Date.now() } : b);
+          await QuizStorage.saveBanks(banks);
+          state.banks = banks;
           scheduleAutoGistSync();
-          showToast(`✨ 已清理 ${res.removedCount} 道重复题，当前共 ${bank.questions.length} 题！`, 'success');
+          showToast(`已清理 ${res.removedCount} 道重复题，当前共 ${res.questions.length} 题。`, 'success');
           renderManage();
         });
       }
@@ -1940,10 +1941,10 @@ D. MySQL
             <div class="manage-q-card">
               <div class="manage-q-top">
                 <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-                  <span class="q-idx-pill">#${q.index}</span>
-                  <span class="pill pill-blue">${TYPE_LABELS[q.type] || q.type}</span>
+                  <span class="q-idx-pill">#${escapeHtml(q.index)}</span>
+                  <span class="pill pill-blue">${escapeHtml(TYPE_LABELS[q.type] || q.type)}</span>
                   ${q.category ? `<span class="pill pill-gray">${escapeHtml(q.category)}</span>` : ''}
-                  ${r.inWrongBook ? `<span class="pill pill-red">错 ${r.wrong || 1} 次</span>` : ''}
+                  ${r.inWrongBook ? `<span class="pill pill-red">错 ${escapeHtml(r.wrong || 1)} 次</span>` : ''}
                   ${r.mastered ? '<span class="pill pill-purple">已斩杀</span>' : ''}
                   ${r.bookmarked ? '<span class="pill pill-amber">★ 收藏</span>' : ''}
                 </div>
@@ -2066,7 +2067,7 @@ D. MySQL
     });
 
     // 3. Exam Score SVG Trend
-    const exams = state.examHistory.filter((h) => h.bankId === bank.id).slice(0, 12).reverse();
+    const exams = state.examHistory.filter((h) => h.bankId === bank.id && Number.isFinite(h.score)).slice(0, 12).reverse();
     const trendEl = $('examTrendContainer');
     if (exams.length === 0) {
       trendEl.innerHTML = '<div class="ws-subtitle">暂无模拟考试记录，前往工作台完成一次「全真限时模拟考」即可生成得分曲线！</div>';
@@ -2146,32 +2147,16 @@ D. MySQL
         gistId
       );
 
-      state.banks = res.merged.banks;
-      state.deletedBanks = res.merged.deletedBanks;
-      state.recordsByBank = res.merged.recordsByBank;
-      state.dailyStats = res.merged.dailyStats;
-      state.examHistory = res.merged.examHistory;
-
-      if (!state.activeBankId || !state.banks.some((b) => b.id === state.activeBankId)) {
-        state.activeBankId = state.banks[0] ? state.banks[0].id : null;
-      }
-
-      state.settings.gistToken = token;
-      state.settings.gistId = res.gistId;
-      state.settings.lastSyncAt = res.merged.syncedAt;
-
-      await Promise.all([
-        QuizStorage.saveBanks(state.banks),
-        QuizStorage.saveDeletedBanks(state.deletedBanks),
-        QuizStorage.saveRecords(state.recordsByBank),
-        QuizStorage.saveDailyStats(state.dailyStats),
-        QuizStorage.saveExamHistory(state.examHistory),
-        QuizStorage.saveActiveBankId(state.activeBankId),
-        QuizStorage.saveSettings(state.settings)
-      ]);
+      // Include edits made in this window while the network request was pending.
+      const merged = SrsAndMerge.mergeFullPayload(state, res.merged);
+      const activeBankId = merged.banks.some(b => b.id === state.activeBankId) ? state.activeBankId : merged.banks[0]?.id || null;
+      const settings = { ...state.settings, gistToken: token, gistId: res.gistId, lastSyncAt: res.merged.syncedAt };
+      const changes = { ...snapshotFields(merged), activeBankId, settings };
+      await QuizStorage.saveState(changes);
+      Object.assign(state, changes);
 
       if (!silent) {
-        showToast('🎉 多端云同步完成！所有题库与刷题进度已无损合并', 'success');
+        showToast('多端同步完成，已保存合并后的题库与记录', 'success');
         if (state.currentView === 'sync') renderSyncSettings();
         if (state.currentView === 'home') renderHome();
       }
@@ -2191,60 +2176,66 @@ D. MySQL
     }, 12000);
   }
 
-  function exportFullSnapshot() {
-    const payload = {
-      version: 3,
-      exportedAt: Date.now(),
-      banks: state.banks,
-      deletedBanks: state.deletedBanks,
-      recordsByBank: state.recordsByBank,
-      dailyStats: state.dailyStats,
-      examHistory: state.examHistory
-    };
+  function snapshotFields(source) {
+    const { banks, deletedBanks, recordsByBank, dailyStats, examHistory } = source;
+    return { banks, deletedBanks, recordsByBank, dailyStats, examHistory };
+  }
+
+  async function exportFullSnapshot() {
+    // A second window may have saved additional banks since this one was opened.
+    const saved = state.storageFailed ? state : await QuizStorage.loadAll(false);
+    const payload = { version: 3, exportedAt: Date.now(), ...snapshotFields(saved) };
     const dateStr = SrsAndMerge.getLocalDateKey();
-    downloadFile(
-      `ExamSprint_全量备份_${dateStr}.examsprint.json`,
-      JSON.stringify(payload, null, 2),
-      'application/json;charset=utf-8',
-      '已导出全量备份文件'
+    await downloadFile(
+      `ExamSprint_全量备份_${dateStr}.examsprint.json`, JSON.stringify(payload, null, 2),
+      'application/json;charset=utf-8', '已导出全量备份文件'
     );
   }
 
-  async function importFullSnapshot(file) {
+  async function importFullSnapshot(file, recoverDeleted = false) {
     if (!file) return;
     try {
       const text = window.OfflineDocReader.decodeSmartText(await file.arrayBuffer());
-      const incoming = JSON.parse(text);
-      if (!incoming || !Array.isArray(incoming.banks)) {
-        throw new Error('备份文件格式不正确');
+      const incoming = SrsAndMerge.validateSnapshot(JSON.parse(text));
+      const skipped = incoming.banks.filter(b => state.deletedBanks[b.id] &&
+        state.deletedBanks[b.id] >= (b.updatedAt || b.createdAt || 0) && !state.banks.some(here => here.id === b.id));
+      let merged;
+      if (recoverDeleted) {
+        if (!skipped.length) {
+          showToast('这份备份里没有此前在本机删除的题库。');
+          return;
+        }
+        const ok = await askConfirm({
+          title: '从备份找回已删除的题库',
+          message: `将恢复 ${skipped.length} 个题库及其答题记录：${skipped.map(b => b.name).join('、')}。`,
+          confirmText: '确认找回'
+        });
+        if (!ok) return;
+        const deletedBanks = { ...state.deletedBanks };
+        const restored = skipped.map(b => {
+          const updatedAt = Math.max(Date.now(), deletedBanks[b.id] + 1);
+          delete deletedBanks[b.id];
+          return { ...b, updatedAt };
+        });
+        const ids = new Set(restored.map(b => b.id));
+        const recordsByBank = Object.fromEntries(restored.map(b => [b.id, incoming.recordsByBank?.[b.id] || {}]));
+        merged = SrsAndMerge.mergeFullPayload({ ...snapshotFields(state), deletedBanks }, {
+          banks: restored, recordsByBank, examHistory: (incoming.examHistory || []).filter(h => ids.has(h.bankId))
+        });
+      } else {
+        // An older file must not silently delete a currently active local bank.
+        const deletedBanks = { ...incoming.deletedBanks };
+        state.banks.forEach(b => delete deletedBanks[b.id]);
+        merged = SrsAndMerge.mergeFullPayload(state, { ...incoming, deletedBanks });
       }
-      const merged = SrsAndMerge.mergeFullPayload(
-        {
-          banks: state.banks,
-          deletedBanks: state.deletedBanks,
-          recordsByBank: state.recordsByBank,
-          dailyStats: state.dailyStats,
-          examHistory: state.examHistory
-        },
-        incoming
-      );
-      state.banks = merged.banks;
-      state.deletedBanks = merged.deletedBanks;
-      state.recordsByBank = merged.recordsByBank;
-      state.dailyStats = merged.dailyStats;
-      state.examHistory = merged.examHistory;
-      if (!state.activeBankId || !state.banks.some((b) => b.id === state.activeBankId)) {
-        state.activeBankId = state.banks[0] ? state.banks[0].id : null;
-      }
-      await Promise.all([
-        QuizStorage.saveBanks(state.banks),
-        QuizStorage.saveDeletedBanks(state.deletedBanks),
-        QuizStorage.saveRecords(state.recordsByBank),
-        QuizStorage.saveDailyStats(state.dailyStats),
-        QuizStorage.saveExamHistory(state.examHistory),
-        QuizStorage.saveActiveBankId(state.activeBankId)
-      ]);
-      showToast(`🎉 成功无损合并备份（当前共 ${state.banks.length} 个题库）！`, 'success');
+      const activeBankId = merged.banks.some(b => b.id === state.activeBankId) ? state.activeBankId : merged.banks[0]?.id || null;
+      const changes = { ...snapshotFields(merged), activeBankId };
+      await QuizStorage.saveState(changes);
+      Object.assign(state, changes);
+      const message = recoverDeleted ? `已找回 ${skipped.length} 个题库` :
+        `备份合并完成，当前共 ${state.banks.length} 个题库` +
+        (skipped.length ? `。跳过 ${skipped.length} 个已删除题库，可用“找回已删除题库”恢复` : '');
+      showToast(message, 'success');
       switchView('home');
     } catch (err) {
       showToast('导入备份失败：' + err.message, 'error');
@@ -2274,7 +2265,7 @@ D. MySQL
             : '';
         return `
         <div class="item">
-          <div class="meta">#${idx + 1}（原题号 #${q.index}）· ${TYPE_LABELS[q.type] || q.type} · <span class="err">错 ${r.wrong || 1} 次</span>${
+          <div class="meta">#${idx + 1}（原题号 #${escapeHtml(q.index)}）· ${escapeHtml(TYPE_LABELS[q.type] || q.type)} · <span class="err">错 ${escapeHtml(r.wrong || 1)} 次</span>${
           q.category ? ' · ' + escapeHtml(q.category) : ''
         }</div>
           <div class="stem">${escapeHtml(q.stem)}</div>
@@ -2360,7 +2351,7 @@ ${itemsHtml}</body></html>`;
           const opts = (item.options || []).map((o) => `${o.key}.${o.text}`).join('  ');
           return `
             <div class="cmd-item" data-cmd-qid="${escapeHtml(item.id)}">
-              <div class="cmd-item-title">#${item.index} [${TYPE_LABELS[item.type] || item.type}] ${escapeHtml(item.stem.slice(0, 75))}</div>
+              <div class="cmd-item-title">#${escapeHtml(item.index)} [${escapeHtml(TYPE_LABELS[item.type] || item.type)}] ${escapeHtml(item.stem.slice(0, 75))}</div>
               <div class="cmd-item-sub">${opts ? escapeHtml(opts.slice(0, 80)) + ' · ' : ''}<strong class="text-green">答案：${escapeHtml(item.answer || '无')}</strong></div>
             </div>`;
         })
@@ -2395,6 +2386,8 @@ ${itemsHtml}</body></html>`;
     $('editQCategory').value = q ? q.category || '' : '';
     $('editQStem').value = q ? q.stem : '';
     $('editQAnswer').value = q ? q.answer || '' : '';
+    $('editFillAliases').value = q?.type === 'fill' ? QuestionParser.fillAlternatives(q).join('\n') : '';
+    $('editFillAliasesGroup').classList.toggle('hidden', q?.type !== 'fill');
     $('editQAnalysis').value = q ? q.analysis || '' : '';
 
     const opts =
@@ -2452,6 +2445,7 @@ ${itemsHtml}</body></html>`;
       stem,
       options,
       answer: $('editQAnswer').value.trim(),
+      acceptedAnswers: $('editFillAliases').value.split('\n'),
       analysis: $('editQAnalysis').value.trim()
     };
 
@@ -2877,9 +2871,9 @@ ${itemsHtml}</body></html>`;
         danger: true
       });
       if (!ok) return;
-      state.recordsByBank[b.id] = {};
-      await QuizStorage.saveRecords(state.recordsByBank);
-      await QuizStorage.clearSession(b.id);
+      const recordsByBank = { ...state.recordsByBank, [b.id]: {} };
+      await QuizStorage.saveState({ recordsByBank, ['session_' + b.id]: null });
+      state.recordsByBank = recordsByBank;
       showToast('学习记录已清空', 'info');
       renderManage();
     });
@@ -2888,22 +2882,18 @@ ${itemsHtml}</body></html>`;
       if (!b) return;
       const ok = await askConfirm({
         title: '🗑️ 删除题库',
-        message: `确定永久删除题库「${b.name}」（共 ${b.questions.length} 题）吗？此操作不可恢复。`,
+        message: `确定删除「${b.name}」及其学习记录吗？共 ${b.questions.length} 题。有全量备份时可以找回。`,
         confirmText: '永久删除',
         danger: true
       });
       if (!ok) return;
-      state.banks = state.banks.filter((x) => x.id !== b.id);
-      state.deletedBanks[b.id] = Date.now();
-      delete state.recordsByBank[b.id];
-      await QuizStorage.clearSession(b.id);
-      state.activeBankId = state.banks[0] ? state.banks[0].id : null;
-      await Promise.all([
-        QuizStorage.saveBanks(state.banks),
-        QuizStorage.saveDeletedBanks(state.deletedBanks),
-        QuizStorage.saveRecords(state.recordsByBank),
-        QuizStorage.saveActiveBankId(state.activeBankId)
-      ]);
+      const banks = state.banks.filter(x => x.id !== b.id);
+      const recordsByBank = { ...state.recordsByBank };
+      delete recordsByBank[b.id];
+      const changes = { banks, deletedBanks: { ...state.deletedBanks, [b.id]: Date.now() },
+        recordsByBank, activeBankId: banks[0]?.id || null };
+      await QuizStorage.saveState({ ...changes, ['session_' + b.id]: null });
+      Object.assign(state, changes);
       scheduleAutoGistSync();
       showToast(`已删除题库「${b.name}」`, 'success');
       renderManage();
@@ -2934,6 +2924,11 @@ ${itemsHtml}</body></html>`;
     });
     $('exportSnapshotBtn').addEventListener('click', exportFullSnapshot);
     $('importSnapshotBtn').addEventListener('click', () => $('snapshotFileInput').click());
+    $('recoverSnapshotBtn').addEventListener('click', () => $('recoverSnapshotInput').click());
+    $('recoverSnapshotInput').addEventListener('change', (e) => {
+      importFullSnapshot(e.target.files[0], true);
+      e.target.value = '';
+    });
     $('snapshotFileInput').addEventListener('change', (e) => {
       if (e.target.files && e.target.files[0]) importFullSnapshot(e.target.files[0]);
       e.target.value = '';
@@ -2970,6 +2965,7 @@ ${itemsHtml}</body></html>`;
     // Edit modal events
     $('editQType').addEventListener('change', () => {
       const t = $('editQType').value;
+      $('editFillAliasesGroup').classList.toggle('hidden', t !== 'fill');
       $('editQOptionsGroup').classList.toggle('hidden', t !== 'single' && t !== 'multiple');
     });
     $('addOptionRowBtn').addEventListener('click', () => {
@@ -3037,5 +3033,17 @@ ${itemsHtml}</body></html>`;
     }
   }
 
-  document.addEventListener('DOMContentLoaded', init);
+  function showStorageError(message) {
+    state.storageFailed = true;
+    const banner = $('storageError');
+    banner.textContent = message + ' 请保留原文件或导出当前窗口的数据，重新打开后再试。';
+    banner.classList.remove('hidden');
+  }
+  window.addEventListener('quiz-storage-error', e => showStorageError(e.detail));
+  window.addEventListener('unhandledrejection', e => {
+    if (e.reason?.name === 'QuizStorageError') e.preventDefault();
+  });
+  document.addEventListener('DOMContentLoaded', () => {
+    init().catch(err => showStorageError('读取本地题库失败：' + err.message));
+  });
 })();

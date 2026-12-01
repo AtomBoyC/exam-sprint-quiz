@@ -1,4 +1,4 @@
-# ⚡ 极速刷题宝 · ExamSprint Studio (v3.0)
+# ⚡ 极速刷题宝 · ExamSprint Studio (v3.0.2)
 
 专注于 **电脑桌面三端（macOS / Windows / Linux）** 与 **现代浏览器网页端** 的高颜值、离线优先智能刷题工作台。融合了开源社区优秀刷题软件（`problem-killer`、`dati`、`FlashMath`、`Anki`）的核心精华：**斩杀清零、SM-2 艾宾浩斯记忆曲线、题号区间选刷、题库查重体检、薄弱章节诊断、三款护眼主题**以及**零服务器的 GitHub 私有 Gist 多端云同步**。
 
@@ -13,7 +13,7 @@
 |---|---|---|
 | **在线网页 / PWA** | 任意系统浏览器 | 直接打开 [https://atomboyc.github.io/exam-sprint-quiz/](https://atomboyc.github.io/exam-sprint-quiz/)（可在地址栏一键安装为桌面应用） |
 | **本地免环境直接运行** | macOS / Windows / Linux | 无需安装 Node.js 或任何服务，下载仓库后直接双击 **[`index.html`](./index.html)** 即可离线使用 |
-| **原生电脑桌面客户端** | macOS (`.dmg`) · Windows (`.exe`/`.msi`) · Linux (`.AppImage`/`.deb`) | 基于 **Tauri v2**（仅 ~5MB），点击本仓库 **Actions → Build Desktop Apps → Run workflow** 云端一键编译下载 |
+| **原生电脑桌面客户端** | macOS (`.dmg`) · Windows (`.exe`/`.msi`) · Linux (`.AppImage`/`.deb`/`.rpm`) | 从 [v3.0.2 发布页](https://github.com/AtomBoyC/exam-sprint-quiz/releases/tag/v3.0.2) 下载对应安装包 |
 
 > 🌿 **仓库其他存档分支**：`v1-standalone`（最初极简版）、`v2-multiplatform`（含小程序与手机 App 的 uni-app 多端归档分支，供日后扩展）。
 
@@ -39,11 +39,12 @@
 
 ### 3. 📂 全格式零依赖导入 + 题库查重体检 + AI 讲题辅助
 - **100% 本地离线解析**：内置纯 JS DEFLATE 解压器与智能编码识别，直接拖入 **`.xlsx`、`.csv`（兼容 UTF-8 与 GBK）、`.docx`、`.txt` / `.md`、`.json`**，或粘贴 PDF 文本 / 无表头稀疏 CSV，支持可视化列映射微调。
-- **🩺 题库体检与一键去重**：自动检测重复/近似题干、缺失答案、异常选项，一键去重同时自动合并更完整的解析与章节信息。
+- **🩺 题库体检与去重**会核对题型、题干、选项、答案、章节与解析。导入默认保留全部题目，手动清理时保留已有学习记录的题。
 - **✨ AI 讲题联动**：针对无解析的原题，一键复制结构化 AI 讲题提问词，并可一键将剪贴板内容永久存回该题解析。
 
-### 4. ☁️ 零服务器多端无损云同步（GitHub Private Gist）
-- 填入勾选了 `gist` 权限的 GitHub Token，无需购买任何服务器或配置数据库，自动在你的账号下创建**仅自己可见的私密 Gist**，在多台电脑与浏览器间按题目时间戳双向增量合并题库、错题、斩杀状态、活跃热力图与助记笔记。
+### 4. ☁️ 可选的 GitHub Gist 同步
+
+- 本机使用时 Token 留空。启用同步会将题库和学习记录存入 secret Gist，持有链接的人也能读取。不同设备修改同一题库内容时采用较新的整库版本，同一道题的答题记录也采用较新的版本。
 - 同时支持一键导出/导入 `.examsprint.json` 全量离线快照文件。
 
 ---
