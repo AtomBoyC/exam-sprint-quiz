@@ -1,8 +1,8 @@
 # ⚡ 极速刷题宝 · ExamSprint Studio (v3.1.0)
 
-专注于 **电脑桌面三端（macOS / Windows / Linux）** 与 **现代浏览器网页端** 的高颜值、离线优先智能刷题工作台。融合了开源社区优秀刷题软件（`problem-killer`、`dati`、`FlashMath`、`Anki`）的核心精华：**斩杀清零、SM-2 艾宾浩斯记忆曲线、题号区间选刷、题库查重体检、薄弱章节诊断、三款护眼主题**以及**零服务器的 GitHub 私有 Gist 多端云同步**。
+专注于 **电脑桌面三端（macOS / Windows / Linux）** 与 **本地离线运行** 的高颜值智能刷题工作台。融合了开源社区优秀刷题软件（`problem-killer`、`dati`、`FlashMath`、`Anki`）的核心精华：**斩杀清零、SM-2 艾宾浩斯记忆曲线、题号区间选刷、题库查重体检、薄弱章节诊断、三款护眼主题**以及**零服务器的 GitHub 私有 Gist 多端云同步**。
 
-> 🌐 **在线网页版直达**：**[https://atomboyc.github.io/exam-sprint-quiz/](https://atomboyc.github.io/exam-sprint-quiz/)**  
+> 📦 **桌面客户端下载**：**[GitHub Releases 最新版安装包](https://github.com/AtomBoyC/exam-sprint-quiz/releases/latest)**  
 > 📘 **完整使用与打包手册**：请查看 **[操作文档 (`docs/操作文档.md`)](./docs/操作文档.md)**
 
 ---
@@ -11,9 +11,8 @@
 
 | 使用方式 | 适用系统 | 启动 / 获取方法 |
 |---|---|---|
-| **在线网页 / PWA** | 任意系统浏览器 | 直接打开 [https://atomboyc.github.io/exam-sprint-quiz/](https://atomboyc.github.io/exam-sprint-quiz/)（可在地址栏一键安装为桌面应用） |
-| **本地免环境直接运行** | macOS / Windows / Linux | 无需安装 Node.js 或任何服务，下载仓库后直接双击 **[`index.html`](./index.html)** 即可离线使用 |
-| **原生电脑桌面客户端** | macOS (`.dmg`) · Windows (`.exe`/`.msi`) · Linux (`.AppImage`/`.deb`/`.rpm`) | 从 [v3.1.0 发布页](https://github.com/AtomBoyC/exam-sprint-quiz/releases/tag/v3.1.0) 下载对应安装包 |
+| **原生电脑桌面客户端（推荐）** | macOS (`.dmg`) · Windows (`.exe`/`.msi`) · Linux (`.AppImage`/`.deb`/`.rpm`) | 从 [v3.1.0 发布页](https://github.com/AtomBoyC/exam-sprint-quiz/releases/tag/v3.1.0) 下载对应系统安装包即装即用 |
+| **本地免环境离线运行** | macOS / Windows / Linux | 无需安装 Node.js 或任何服务，下载仓库后直接双击 **[`index.html`](./index.html)** 即可本地离线使用 |
 
 > 🌿 **仓库其他存档分支**：`v1-standalone`（最初极简版）、`v2-multiplatform`（含小程序与手机 App 的 uni-app 多端归档分支，供日后扩展）。
 

@@ -84,8 +84,6 @@ jobs:
             - 完整包含 v3.0.2（多窗口并发写入保护、填空多备选答案、Word 图表顺序解析、SM-2 到期日调度）与 v3.0.1（原生另存为保存窗口与应用内模态确认框）的全部优化。
 
             macOS 请选择 Universal DMG。Windows 64 位可选 Setup EXE 或 MSI，Linux 提供 AppImage、DEB 和 RPM。已有题库的用户可先在“云同步与偏好”导出全量备份。
-
-            [在线刷题页](https://atomboyc.github.io/exam-sprint-quiz/)
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
