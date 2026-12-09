@@ -1133,6 +1133,45 @@ kbd {
 .fba-head { font-size: 0.84rem; font-weight: 700; color: var(--primary); margin-bottom: 4px; }
 .fba-body { font-size: 0.93rem; color: var(--text-sec); white-space: pre-wrap; line-height: 1.7; }
 
+/* Math (KaTeX) & Code Blocks */
+.katex { font-size: 1.05em; }
+.fb-answer-row .katex { font-weight: 500; }
+.katex-display {
+  margin: 0.5em 0 !important;
+  padding: 4px 2px;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+.katex-display > .katex { white-space: nowrap; }
+.option-text .katex-display { margin: 0.2em 0 !important; text-align: left; }
+.q-inline-code {
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 0.88em;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface-hover);
+  border: 1px solid var(--border);
+  color: var(--primary);
+}
+.q-code-block {
+  margin: 8px 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-size: 0.84rem;
+  font-weight: 400;
+  line-height: 1.58;
+  color: var(--text);
+  overflow-x: auto;
+  white-space: pre;
+  tab-size: 4;
+}
+[data-theme="dark"] .q-code-block { background: rgba(15, 23, 42, 0.72); }
+
 .ai-helper-bar {
   display: flex;
   align-items: center;

@@ -65,6 +65,229 @@
       .replace(/'/g, '&#39;');
   }
 
+  function tokenizeRichText(raw) {
+    const s = String(raw ?? '');
+    const tokens = [];
+    let textBuf = '';
+    const flushText = () => {
+      if (textBuf) {
+        tokens.push({ kind: 'text', content: textBuf });
+        textBuf = '';
+      }
+    };
+
+    let i = 0;
+    while (i < s.length) {
+      if (s.startsWith('```', i)) {
+        const end = s.indexOf('```', i + 3);
+        if (end !== -1) {
+          if (textBuf.endsWith('\n')) textBuf = textBuf.slice(0, -1);
+          flushText();
+          const inner = s.slice(i + 3, end);
+          const nlIdx = inner.indexOf('\n');
+          let lang = '';
+          let body = inner;
+          if (nlIdx !== -1 && /^[a-zA-Z0-9_+#.-]{0,16}$/.test(inner.slice(0, nlIdx).trim())) {
+            lang = inner.slice(0, nlIdx).trim();
+            body = inner.slice(nlIdx + 1);
+          }
+          if (body.endsWith('\n')) body = body.slice(0, -1);
+          tokens.push({ kind: 'codeblock', lang, content: body });
+          i = end + 3;
+          if (s[i] === '\n') i++;
+          continue;
+        }
+      }
+
+      if (s[i] === '`') {
+        const end = s.indexOf('`', i + 1);
+        if (end !== -1 && end > i + 1 && !s.slice(i + 1, end).includes('\n')) {
+          flushText();
+          tokens.push({ kind: 'inlinecode', content: s.slice(i + 1, end) });
+          i = end + 1;
+          continue;
+        }
+      }
+
+      if (s[i] === '\\' && s[i + 1] === '$') {
+        textBuf += '$';
+        i += 2;
+        continue;
+      }
+
+      if (s.startsWith('$$', i)) {
+        const end = s.indexOf('$$', i + 2);
+        if (end !== -1 && end > i + 2) {
+          if (textBuf.endsWith('\n')) textBuf = textBuf.slice(0, -1);
+          flushText();
+          tokens.push({ kind: 'math', display: true, content: s.slice(i + 2, end).trim() });
+          i = end + 2;
+          if (s[i] === '\n') i++;
+          continue;
+        }
+      }
+
+      if (s.startsWith('\\[', i)) {
+        const end = s.indexOf('\\]', i + 2);
+        if (end !== -1 && end > i + 2) {
+          if (textBuf.endsWith('\n')) textBuf = textBuf.slice(0, -1);
+          flushText();
+          tokens.push({ kind: 'math', display: true, content: s.slice(i + 2, end).trim() });
+          i = end + 2;
+          if (s[i] === '\n') i++;
+          continue;
+        }
+      }
+
+      if (s.startsWith('\\(', i)) {
+        const end = s.indexOf('\\)', i + 2);
+        if (end !== -1 && end > i + 2) {
+          flushText();
+          tokens.push({ kind: 'math', display: false, content: s.slice(i + 2, end).trim() });
+          i = end + 2;
+          continue;
+        }
+      }
+
+      if (s[i] === '$') {
+        let j = i + 1;
+        let found = -1;
+        while (j < s.length) {
+          if (s[j] === '\\') { j += 2; continue; }
+          if (s[j] === '\n' && s[j + 1] === '\n') break;
+          if (s[j] === '$' && s[j + 1] !== '$') { found = j; break; }
+          j++;
+        }
+        if (found !== -1 && found > i + 1) {
+          const inner = s.slice(i + 1, found);
+          const hasLaTeXHint = /[\\^_{}=<>]/.test(inner);
+          const looksCurrencySpan = /^\d/.test(inner) && /\s$/.test(inner) && /^\d/.test(s.slice(found + 1));
+          const leadingOrTrailingSpace = !hasLaTeXHint && (/^\s/.test(inner) || /\s$/.test(inner));
+          if (!looksCurrencySpan && !leadingOrTrailingSpace && inner.trim()) {
+            flushText();
+            tokens.push({ kind: 'math', display: false, content: inner.trim() });
+            i = found + 1;
+            continue;
+          }
+        }
+      }
+
+      textBuf += s[i];
+      i++;
+    }
+    flushText();
+    return tokens;
+  }
+
+  function renderMathTokens(tokens, inlineOnly = false) {
+    const hasKatex = Boolean(window.katex && typeof window.katex.renderToString === 'function');
+    return tokens
+      .map((tok) => {
+        if (tok.kind === 'text') return escapeHtml(tok.content);
+        if (tok.kind === 'inlinecode') return `<code class="q-inline-code">${escapeHtml(tok.content)}</code>`;
+        if (tok.kind === 'codeblock') {
+          if (inlineOnly) {
+            const oneLine = tok.content.replace(/\s+/g, ' ').trim();
+            return `<code class="q-inline-code">${escapeHtml(oneLine)}</code>`;
+          }
+          return `<pre class="q-code-block"><code>${escapeHtml(tok.content)}</code></pre>`;
+        }
+        if (tok.kind === 'math') {
+          const displayMode = inlineOnly ? false : Boolean(tok.display);
+          if (hasKatex) {
+            try {
+              return window.katex.renderToString(tok.content, {
+                displayMode,
+                throwOnError: false,
+                strict: false,
+                trust: false
+              });
+            } catch (_) {
+              return escapeHtml(displayMode ? `$$${tok.content}$$` : `$${tok.content}$`);
+            }
+          }
+          return escapeHtml(displayMode ? `$$${tok.content}$$` : `$${tok.content}$`);
+        }
+        return '';
+      })
+      .join('');
+  }
+
+  function renderMathText(raw) {
+    const s = String(raw ?? '');
+    if (!s) return '';
+    if (!/[$\\`]/.test(s)) return escapeHtml(s);
+    return renderMathTokens(tokenizeRichText(s), false);
+  }
+
+  function renderMathSnippet(raw, maxLen = 85) {
+    const s = String(raw ?? '').replace(/\s+/g, ' ').trim();
+    if (!s) return '';
+    if (!/[$\\`]/.test(s)) {
+      return escapeHtml(s.length > maxLen ? s.slice(0, maxLen) + '…' : s);
+    }
+    const tokens = tokenizeRichText(s);
+    const out = [];
+    let used = 0;
+    let truncated = false;
+
+    for (let idx = 0; idx < tokens.length; idx++) {
+      const tok = tokens[idx];
+      if (used >= maxLen) {
+        truncated = true;
+        break;
+      }
+      if (tok.kind === 'text') {
+        const clean = tok.content.replace(/\s+/g, ' ');
+        const remain = maxLen - used;
+        if (clean.length <= remain) {
+          out.push({ kind: 'text', content: clean });
+          used += clean.length;
+        } else {
+          out.push({ kind: 'text', content: clean.slice(0, remain) });
+          used = maxLen;
+          truncated = true;
+          break;
+        }
+      } else if (tok.kind === 'math') {
+        const estLen = Math.max(
+          2,
+          Math.min(28, tok.content.replace(/\\[a-zA-Z]+/g, 'x').replace(/[{}^_\s]/g, '').length)
+        );
+        out.push({ kind: 'math', display: false, content: tok.content });
+        used += estLen;
+        if (used >= maxLen && idx < tokens.length - 1) {
+          truncated = true;
+          break;
+        }
+      } else {
+        const clean = tok.content.replace(/\s+/g, ' ').trim();
+        const remain = Math.max(6, maxLen - used);
+        const clipped = clean.length > remain ? clean.slice(0, remain) + '…' : clean;
+        out.push({ kind: 'inlinecode', content: clipped });
+        used += clipped.length;
+      }
+    }
+    return renderMathTokens(out, true) + (truncated ? '…' : '');
+  }
+
+  function formatAnswerRichHtml(answerRaw, question) {
+    const ans = String(answerRaw ?? '');
+    if (!ans) return '未填写';
+    if (question && question.type === 'fill') {
+      const alts = QuestionParser.fillAlternatives ? QuestionParser.fillAlternatives(question) : [];
+      const all = Array.isArray(question.acceptedAnswers) && question.acceptedAnswers.length
+        ? [ans, ...question.acceptedAnswers]
+        : alts.length > 1
+          ? alts
+          : [ans];
+      if (all.length > 1) {
+        return all.map((p) => renderMathText(p)).join(' <span style="opacity:0.65;font-weight:500">或</span> ');
+      }
+    }
+    return renderMathText(ans);
+  }
+
   function showToast(msg, type = 'info') {
     const container = $('toastContainer');
     const el = document.createElement('div');
@@ -879,7 +1102,7 @@ D. MySQL
     masterBtn.classList.toggle('hidden', isExam);
     $('qEditBtn').classList.toggle('hidden', isExam);
 
-    $('qStem').textContent = question.stem;
+    $('qStem').innerHTML = renderMathText(question.stem);
 
     renderInteractiveArea(ctx);
     renderFeedbackPanel(ctx);
@@ -928,7 +1151,7 @@ D. MySQL
         html += `
           <button type="button" class="${cls}" data-opt-key="${escapeHtml(opt.displayKey)}" data-opt-idx="${i}">
             <span class="option-key">${escapeHtml(opt.displayKey)}</span>
-            <span class="option-text">${escapeHtml(opt.text)}</span>
+            <span class="option-text">${renderMathText(opt.text)}</span>
           </button>`;
       });
       html += '</div>';
@@ -1097,16 +1320,17 @@ D. MySQL
     let userRow = '';
     if (isReview) {
       const uAns = item.selectedKeys.length > 0 ? item.selectedKeys.join('') : item.userText.trim() || '未作答';
-      userRow = `<div style="margin-bottom:4px;color:var(--text-muted)">你的作答：<strong>${escapeHtml(uAns)}</strong></div>`;
+      userRow = `<div style="margin-bottom:4px;color:var(--text-muted)">你的作答：<strong>${renderMathText(uAns)}</strong></div>`;
     }
-    $('qCorrectAnswerRow').innerHTML = `${userRow}<div><strong>参考答案：</strong><span class="text-green" style="font-weight:800">${escapeHtml(
-      ansText
+    $('qCorrectAnswerRow').innerHTML = `${userRow}<div><strong>参考答案：</strong><span class="text-green" style="font-weight:800">${formatAnswerRichHtml(
+      ansText,
+      question
     )}</span></div>`;
 
     const anaBox = $('qAnalysisBox');
     if (question.analysis) {
       anaBox.classList.remove('hidden');
-      $('qAnalysisText').textContent = question.analysis;
+      $('qAnalysisText').innerHTML = renderMathText(question.analysis);
     } else {
       anaBox.classList.add('hidden');
     }
@@ -1649,7 +1873,7 @@ D. MySQL
               const opts =
                 q.options && q.options.length > 0
                   ? `<div class="manage-q-opts" style="margin-top:6px">${q.options
-                      .map((o) => `<span><strong>${escapeHtml(o.key)}.</strong> ${escapeHtml(o.text)}</span>`)
+                      .map((o) => `<span><strong>${escapeHtml(o.key)}.</strong> ${renderMathText(o.text)}</span>`)
                       .join('')}</div>`
                   : '';
               return `
@@ -1658,10 +1882,10 @@ D. MySQL
                     <span class="pill pill-blue">#${i + 1} ${escapeHtml(TYPE_LABELS[q.type] || q.type)}</span>
                     ${q.category ? `<span class="pill pill-gray">${escapeHtml(q.category)}</span>` : ''}
                   </div>
-                  <div style="font-weight:600">${escapeHtml(q.stem)}</div>
+                  <div style="font-weight:600">${renderMathText(q.stem)}</div>
                   ${opts}
                   <div style="margin-top:5px;font-size:0.82rem;font-weight:700" class="${q.answer ? 'text-green' : 'text-amber'}">
-                    ${q.answer ? '✓ 答案：' + escapeHtml(q.answer) : '⚠️ 缺少答案'}
+                    ${q.answer ? '✓ 答案：' + formatAnswerRichHtml(q.answer, q) : '⚠️ 缺少答案'}
                   </div>
                 </div>`;
             })
@@ -1934,7 +2158,7 @@ D. MySQL
           const opts =
             q.options && q.options.length > 0
               ? `<div class="manage-q-opts">${q.options
-                  .map((o) => `<span><strong>${escapeHtml(o.key)}.</strong> ${escapeHtml(o.text)}</span>`)
+                  .map((o) => `<span><strong>${escapeHtml(o.key)}.</strong> ${renderMathText(o.text)}</span>`)
                   .join('')}</div>`
               : '';
           return `
@@ -1954,11 +2178,11 @@ D. MySQL
                   <button class="btn btn-ghost btn-xs text-red" data-del-qid="${escapeHtml(q.id)}">删除</button>
                 </div>
               </div>
-              <div class="manage-q-stem">${escapeHtml(q.stem)}</div>
+              <div class="manage-q-stem">${renderMathText(q.stem)}</div>
               ${opts}
               <div class="manage-q-bottom">
-                <span><strong>答案：</strong><span class="${q.answer ? 'text-green' : 'text-amber'}">${escapeHtml(q.answer || '未填写')}</span></span>
-                ${q.analysis ? `<span><strong>解析：</strong>${escapeHtml(q.analysis.slice(0, 85))}${q.analysis.length > 85 ? '…' : ''}</span>` : ''}
+                <span><strong>答案：</strong><span class="${q.answer ? 'text-green' : 'text-amber'}">${q.answer ? renderMathSnippet(q.answer, 60) : '未填写'}</span></span>
+                ${q.analysis ? `<span><strong>解析：</strong>${renderMathSnippet(q.analysis, 95)}</span>` : ''}
               </div>
             </div>`;
         })
@@ -2261,23 +2485,24 @@ D. MySQL
         const r = recs[q.id] || {};
         const opts =
           q.options && q.options.length > 0
-            ? `<ul class="opts">${q.options.map((o) => `<li><strong>${escapeHtml(o.key)}.</strong> ${escapeHtml(o.text)}</li>`).join('')}</ul>`
+            ? `<ul class="opts">${q.options.map((o) => `<li><strong>${escapeHtml(o.key)}.</strong> ${renderMathText(o.text)}</li>`).join('')}</ul>`
             : '';
         return `
         <div class="item">
           <div class="meta">#${idx + 1}（原题号 #${escapeHtml(q.index)}）· ${escapeHtml(TYPE_LABELS[q.type] || q.type)} · <span class="err">错 ${escapeHtml(r.wrong || 1)} 次</span>${
           q.category ? ' · ' + escapeHtml(q.category) : ''
         }</div>
-          <div class="stem">${escapeHtml(q.stem)}</div>
+          <div class="stem">${renderMathText(q.stem)}</div>
           ${opts}
-          <div class="ans"><strong>正确答案：</strong>${escapeHtml(q.answer || '未填写')}</div>
-          ${q.analysis ? `<div class="ana"><strong>解析：</strong>${escapeHtml(q.analysis)}</div>` : ''}
-          ${r.note ? `<div class="note"><strong>助记笔记：</strong>${escapeHtml(r.note)}</div>` : ''}
+          <div class="ans"><strong>正确答案：</strong>${formatAnswerRichHtml(q.answer, q)}</div>
+          ${q.analysis ? `<div class="ana"><strong>解析：</strong>${renderMathText(q.analysis)}</div>` : ''}
+          ${r.note ? `<div class="note"><strong>助记笔记：</strong>${renderMathText(r.note)}</div>` : ''}
         </div>`;
       })
       .join('');
 
     const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"/><title>${escapeHtml(bank.name)} - 错题速记打印单</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css"/>
 <style>
 body{font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;max-width:820px;margin:24px auto;padding:0 20px;color:#111827;line-height:1.65}
 header{display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #4f46e5;padding-bottom:12px;margin-bottom:20px}
@@ -2286,9 +2511,12 @@ h1{margin:0;font-size:20px}.pbtn{padding:8px 16px;background:#4f46e5;color:#fff;
 .meta{font-size:12px;color:#6b7280;margin-bottom:6px}.err{color:#dc2626;font-weight:700}
 .stem{font-weight:700;font-size:15px;margin-bottom:8px;white-space:pre-wrap}
 .opts{list-style:none;padding:0;margin:0 0 8px;font-size:14px;color:#374151}.opts li{margin-bottom:3px}
-.ans{color:#15803d;font-size:14px;background:#f0fdf4;padding:6px 10px;border-radius:6px}
+.ans{color:#15803d;font-size:14px;background:#f0fdf4;padding:6px 10px;border-radius:6px;white-space:pre-wrap}
 .ana{margin-top:6px;font-size:13px;color:#374151;white-space:pre-wrap}
 .note{margin-top:6px;font-size:13px;color:#92400e;background:#fffbeb;padding:6px 10px;border-radius:6px}
+.katex-mathml{position:absolute;clip:rect(1px,1px,1px,1px);padding:0;border:0;height:1px;width:1px;overflow:hidden}
+.q-code-block{margin:6px 0;padding:10px 12px;border-radius:8px;background:#f8fafc;border:1px solid #cbd5e1;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:#0f172a;overflow-x:auto;white-space:pre}
+.q-inline-code{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:0.9em;padding:1px 5px;border-radius:4px;background:#f1f5f9}
 @media print{.pbtn{display:none}body{margin:0}}
 </style></head><body>
 <header><div><h1>${escapeHtml(bank.name)} · 错题高频速记单（共 ${wrongQs.length} 题）</h1><div style="font-size:12px;color:#6b7280">按错误频次排序 · 导出时间：${new Date().toLocaleString('zh-CN')}</div></div><button class="pbtn" onclick="window.print()">🖨️ 打印 / 另存为 PDF</button></header>
@@ -2351,8 +2579,8 @@ ${itemsHtml}</body></html>`;
           const opts = (item.options || []).map((o) => `${o.key}.${o.text}`).join('  ');
           return `
             <div class="cmd-item" data-cmd-qid="${escapeHtml(item.id)}">
-              <div class="cmd-item-title">#${escapeHtml(item.index)} [${escapeHtml(TYPE_LABELS[item.type] || item.type)}] ${escapeHtml(item.stem.slice(0, 75))}</div>
-              <div class="cmd-item-sub">${opts ? escapeHtml(opts.slice(0, 80)) + ' · ' : ''}<strong class="text-green">答案：${escapeHtml(item.answer || '无')}</strong></div>
+              <div class="cmd-item-title">#${escapeHtml(item.index)} [${escapeHtml(TYPE_LABELS[item.type] || item.type)}] ${renderMathSnippet(item.stem, 75)}</div>
+              <div class="cmd-item-sub">${opts ? renderMathSnippet(opts, 80) + ' · ' : ''}<strong class="text-green">答案：${renderMathSnippet(item.answer || '无', 45)}</strong></div>
             </div>`;
         })
         .join('');

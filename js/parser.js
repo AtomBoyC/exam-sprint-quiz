@@ -214,7 +214,74 @@
     };
   }
 
+  function findProtectedMathAndCodeSpans(str) {
+    const s = String(str || '');
+    const spans = [];
+    let i = 0;
+    while (i < s.length) {
+      if (s.startsWith('```', i)) {
+        const end = s.indexOf('```', i + 3);
+        if (end !== -1) { spans.push([i, end + 3]); i = end + 3; continue; }
+      }
+      if (s[i] === '`') {
+        const end = s.indexOf('`', i + 1);
+        if (end !== -1 && !s.slice(i + 1, end).includes('\n')) { spans.push([i, end + 1]); i = end + 1; continue; }
+      }
+      if (s[i] === '\\' && (s[i + 1] === '$' || s[i + 1] === '\\')) { i += 2; continue; }
+      if (s.startsWith('$$', i)) {
+        const end = s.indexOf('$$', i + 2);
+        if (end !== -1) { spans.push([i, end + 2]); i = end + 2; continue; }
+      }
+      if (s.startsWith('\\[', i)) {
+        const end = s.indexOf('\\]', i + 2);
+        if (end !== -1) { spans.push([i, end + 2]); i = end + 2; continue; }
+      }
+      if (s.startsWith('\\(', i)) {
+        const end = s.indexOf('\\)', i + 2);
+        if (end !== -1) { spans.push([i, end + 2]); i = end + 2; continue; }
+      }
+      if (s[i] === '$') {
+        let j = i + 1;
+        let found = -1;
+        while (j < s.length) {
+          if (s[j] === '\\') { j += 2; continue; }
+          if (s[j] === '\n' && s[j + 1] === '\n') break;
+          if (s[j] === '$' && s[j + 1] !== '$') { found = j; break; }
+          j++;
+        }
+        if (found !== -1 && found > i + 1) { spans.push([i, found + 1]); i = found + 1; continue; }
+      }
+      i++;
+    }
+    return spans;
+  }
+
+  function isInsideSpans(pos, spans) {
+    for (let i = 0; i < spans.length; i++) {
+      if (pos >= spans[i][0] && pos < spans[i][1]) return true;
+    }
+    return false;
+  }
+
+  function splitOutsideMathAndCode(str, sepRe) {
+    const s = String(str || '');
+    const spans = findProtectedMathAndCodeSpans(s);
+    const parts = [];
+    let last = 0;
+    const re = new RegExp(sepRe.source, sepRe.flags.includes('g') ? sepRe.flags : sepRe.flags + 'g');
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      if (!isInsideSpans(m.index, spans)) {
+        parts.push(s.slice(last, m.index));
+        last = m.index + m[0].length;
+      }
+    }
+    parts.push(s.slice(last));
+    return parts;
+  }
+
   function splitInlineOptions(line) {
+    const spans = findProtectedMathAndCodeSpans(line);
     const markerRe = /(?:^|[\s\t，。；？！：）)\]])((?:[\(（]([A-H])[\)）]|([A-H])\s*[.、:：\)）]))/g;
     const hits = [];
     let m;
@@ -222,7 +289,9 @@
       const letter = (m[2] || m[3] || '').toUpperCase();
       const markerStart = m.index + (m[0].length - m[1].length);
       const contentStart = m.index + m[0].length;
-      hits.push({ letter, markerStart, contentStart });
+      if (!isInsideSpans(markerStart, spans)) {
+        hits.push({ letter, markerStart, contentStart });
+      }
     }
     if (hits.length === 0) return null;
 
@@ -260,7 +329,7 @@
       else if (out.length > 0) out[out.length - 1].text += ' ' + line;
     }
     if (out.length >= 2) return out;
-    const parts = text.split(/\s*[|｜;；]\s*/).filter(Boolean);
+    const parts = splitOutsideMathAndCode(text, /\s*[|｜;；]\s*/).map((p) => p.trim()).filter(Boolean);
     if (parts.length >= 2) {
       return parts.map((p, i) => ({ key: OPTION_LETTERS[i] || String(i + 1), text: stripOptionPrefix(p) }));
     }
@@ -969,9 +1038,78 @@
       const norm = s => String(s ?? '').normalize('NFC').trim().replace(/\s+/g, ' ');
       const given = norm(userAnswer);
       const candidates = [question.answer, ...fillAlternatives(question)];
-      return { isCorrect: candidates.some(c => norm(c) === given), expected: question.answer, given: userAnswer };
+      if (given && candidates.some(c => norm(c) === given)) {
+        return { isCorrect: true, expected: question.answer, given: userAnswer };
+      }
+      const hasMathSyntax = s => /[$\\^_⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻₀₁₂₃₄₅₆₇₈₉π∞√]/.test(String(s ?? ''));
+      if (given && (hasMathSyntax(userAnswer) || candidates.some(hasMathSyntax))) {
+        const givenForms = buildMathFillForms(userAnswer);
+        const matched =
+          givenForms.length > 0 &&
+          candidates.some(cand => {
+            const cForms = buildMathFillForms(cand);
+            return cForms.some(cf => givenForms.includes(cf));
+          });
+        return { isCorrect: matched, expected: question.answer, given: userAnswer };
+      }
+      return { isCorrect: false, expected: question.answer, given: userAnswer };
     }
     return { isCorrect: null, selfGrade: true, expected: question.answer, given: userAnswer };
+  }
+
+  function buildMathFillForms(raw) {
+    const supMap = { '⁰': '^0', '¹': '^1', '²': '^2', '³': '^3', '⁴': '^4', '⁵': '^5', '⁶': '^6', '⁷': '^7', '⁸': '^8', '⁹': '^9', '⁺': '^+', '⁻': '^-' };
+    const subMap = { '₀': '_0', '₁': '_1', '₂': '_2', '₃': '_3', '₄': '_4', '₅': '_5', '₆': '_6', '₇': '_7', '₈': '_8', '₉': '_9' };
+    const s0 = String(raw ?? '').normalize('NFC').trim();
+    if (!s0) return [];
+    const forms = new Set([s0.replace(/\s+/g, ' ')]);
+
+    let m = s0
+      .replace(/^\$\$|\$\$$/g, '')
+      .replace(/^\$|\$$/g, '')
+      .replace(/^\\\(|\\\)$/g, '')
+      .replace(/^\\\[|\\\]$/g, '')
+      .trim();
+    m = m.replace(/\$([^$]+)\$/g, '$1');
+    m = m.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]/g, ch => supMap[ch] || ch);
+    m = m.replace(/[₀₁₂₃₄₅₆₇₈₉]/g, ch => subMap[ch] || ch);
+    m = m
+      .replace(/[−–—]/g, '-')
+      .replace(/×/g, '*')
+      .replace(/÷/g, '/')
+      .replace(/π/g, 'pi')
+      .replace(/∞/g, 'inf')
+      .replace(/√\s*\(([^()]+)\)/g, 'sqrt($1)')
+      .replace(/√\s*([a-zA-Z0-9]+)/g, 'sqrt($1)');
+    m = m
+      .replace(/\\(?:displaystyle|textstyle|scriptstyle|left|right|quad|qquad)\b/g, '')
+      .replace(/\\[,;!]/g, '')
+      .replace(/\\(?:mathrm|mathbf|mathit|text|operatorname)\s*\{([^{}]*)\}/g, '$1')
+      .replace(/\\(?:dfrac|tfrac)\b/g, '\\frac')
+      .replace(/\\pi\b/g, 'pi')
+      .replace(/\\infty\b/g, 'inf')
+      .replace(/\\(?:cdot|times)\b/g, '*')
+      .replace(/\\(?:ln|log|sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan)\b/g, w => w.slice(1));
+
+    for (let pass = 0; pass < 4; pass++) {
+      m = m.replace(/\\sqrt\s*\{([^{}]+)\}/g, 'sqrt($1)');
+      m = m.replace(/\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}/g, (_, a, b) => {
+        const ca = a.trim(), cb = b.trim();
+        const simpleA = /^[+-]?[a-zA-Z0-9^_.]+$/.test(ca);
+        const simpleB = /^[a-zA-Z0-9^_.]+$/.test(cb);
+        return (simpleA ? ca : `(${ca})`) + '/' + (simpleB ? cb : `(${cb})`);
+      });
+    }
+    for (let pass = 0; pass < 3; pass++) {
+      m = m.replace(/\{([^{}]+)\}/g, (_, inner) => (/^[+-]?[a-zA-Z0-9.]+$/.test(inner.trim()) ? inner.trim() : `(${inner.trim()})`));
+    }
+    // Collapse whitespace except between two bare digits (so "1 2" never collapses to "12")
+    const compact = m.replace(/(\d)\s+(\d)/g, '$1\u0000$2').replace(/\s+/g, '').replace(/\u0000/g, ' ');
+    if (compact) {
+      forms.add(compact);
+      forms.add(compact.replace(/^\(([+-]?[a-zA-Z0-9^_.]+)\)\//, '$1/'));
+    }
+    return Array.from(forms);
   }
 
   function fillAlternatives(question) {
@@ -998,6 +1136,7 @@
     deduplicateQuestions,
     getStemFingerprint,
     normalizeJudgeAnswer,
-    normalizeOptionAnswerLetters
+    normalizeOptionAnswerLetters,
+    splitOutsideMathAndCode
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -1,6 +1,6 @@
 {
   "name": "exam-sprint-quiz",
-  "version": "3.0.2",
+  "version": "3.1.0",
   "scripts": {
     "test": "node --test"
   },

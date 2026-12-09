@@ -123,3 +123,39 @@ test('older fallback data is readable and a failed write can be retried without 
   await app.saveBanks([{ id: 'new' }]);
   assert.equal((await app.loadAll()).banks[0].id, 'new');
 });
+
+test('LaTeX fill answers match plain-text equivalents while preserving case and absolute values', () => {
+  assert.equal(parser.checkAnswer({ type: 'fill', answer: '$e^2$' }, 'e^2').isCorrect, true);
+  assert.equal(parser.checkAnswer({ type: 'fill', answer: '$e^2$' }, 'e²').isCorrect, true);
+  assert.equal(parser.checkAnswer({ type: 'fill', answer: '$e^2$' }, '$e^2$').isCorrect, true);
+  assert.equal(parser.checkAnswer({ type: 'fill', answer: '$e^2$' }, 'e^3').isCorrect, false);
+  assert.equal(parser.checkAnswer({ type: 'fill', answer: '$\\frac{1}{6}$' }, '1/6').isCorrect, true);
+  assert.equal(parser.checkAnswer({ type: 'fill', answer: '$-\\frac{\\pi}{4}$' }, '-pi/4').isCorrect, true);
+  assert.equal(parser.checkAnswer({ type: 'fill', answer: '$-\\frac{\\pi}{4}$' }, '-π/4').isCorrect, true);
+  assert.equal(parser.checkAnswer({ type: 'fill', answer: '$|x-1|$' }, '|x-1|').isCorrect, true);
+  assert.equal(parser.checkAnswer({ type: 'fill', answer: '$|x-1|$' }, 'x-1').isCorrect, false);
+  assert.equal(parser.checkAnswer({ type: 'fill', answer: '$O(n\\log n)$' }, 'O(n log n)').isCorrect, true);
+  assert.equal(parser.checkAnswer({ type: 'fill', answer: '$O(n\\log n)$' }, 'o(n log n)').isCorrect, false);
+});
+
+test('offline KaTeX bundle renders inline/display math and protects fenced code and XSS', () => {
+  const katex = require('../vendor/katex/katex.min.js');
+  const appSrc = fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8');
+  const start = appSrc.indexOf('function escapeHtml(str)');
+  const end = appSrc.indexOf('function showToast(msg');
+  const ctx = vm.createContext({ window: { katex }, QuestionParser: parser });
+  ctx.katex = katex;
+  vm.runInContext(appSrc.slice(start, end), ctx);
+
+  const html = ctx.renderMathText('求 $\\displaystyle \\lim_{x\\to 0} \\frac{\\sin x}{x} = 1$ <img src=x onerror=1>');
+  assert.match(html, /katex-html/);
+  assert.doesNotMatch(html, /<img/);
+  assert.match(html, /&lt;img/);
+
+  const codeHtml = ctx.renderMathText('代码：\n```cpp\nvector<int> a; int $x = 1;\n```\n复杂度 $O(n)$');
+  assert.match(codeHtml, /<pre class="q-code-block"><code>vector&lt;int&gt; a; int \$x = 1;<\/code><\/pre>/);
+  assert.match(codeHtml, /katex-html/);
+
+  const currency = ctx.renderMathText('Cost is $100 and $200.');
+  assert.doesNotMatch(currency, /katex/);
+});

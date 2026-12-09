@@ -60,11 +60,12 @@ jobs:
       - name: Assemble frontend dist & generate icons
         shell: bash
         run: |
-          mkdir -p _dist/js _dist/css _dist/static
+          mkdir -p _dist/js _dist/css _dist/static _dist/vendor
           cp index.html manifest.webmanifest _dist/
           cp css/style.css _dist/css/
           cp js/zip-reader.js js/parser.js js/srs-merge.js js/storage.js js/app.js _dist/js/
           cp static/logo.png _dist/static/
+          cp -R vendor/katex _dist/vendor/
           npx tauri icon static/logo.png -o src-tauri/icons
 
       - name: Build Tauri Desktop Bundles & Upload to Draft Release
@@ -75,13 +76,12 @@ jobs:
           tagName: v__VERSION__
           releaseName: "极速刷题宝 ExamSprint Studio v__VERSION__"
           releaseBody: |
-            ## v3.0.2 本地题库与刷题修复
+            ## 📐 v3.1.0 离线数学公式 (KaTeX) 与代码排版升级
 
-            - 填空保留大小写、数学符号和显式题型，支持单独填写多个正确答案。
-            - 导入默认保留全部题目，可手动跳过完全相同的内容。Word 导入按顺序读取正文和表格，保留分数和上下标，对复杂公式和插图给出提示。
-            - 两个窗口分别新增题库时均可保存；同时修改同一题库发生冲突时会提示。误删题库可通过全量备份找回。
-            - 间隔复习按到期日出题。填空改判会一并更新续刷和统计。模考显示客观得分与需人工核对的题数。
-            - 延续 v3.0.1 的系统“另存为”窗口和应用内确认对话框。
+            - **内置 100% 离线 KaTeX 教材级数学公式渲染引擎**：题干、选项、参考答案、详解、导入预览、题库列表、⌘K 全局快搜及错题打印单原生支持 LaTeX 行内公式（`$...$` / `\(...\)`）与独立块级公式（`$$...$$` / `\[...\]`），断网环境下亦可呈现印刷级微积分、矩阵、行列式与分式排版；普通纯文本题库保持零感知极简体验。
+            - **原生支持代码块与行内代码排版**：自动识别 ```` ```lang ... ``` ```` 多行代码块与 `` `...` `` 行内代码，自动隔离代码内的尖括号与 `$` 符号。
+            - **填空题 LaTeX 智能等价判分**：填空题参考答案使用 LaTeX（如 `$e^2$`、`$\frac{1}{6}$`、`$-\frac{\pi}{4}$`）时，直接输入 `e^2` / `e²`、`1/6`、`-pi/4` 均可智能匹配判对，且严格保留大小写（如 `O(n)` 与 `o(n)`）及绝对值竖线。
+            - 完整包含 v3.0.2（多窗口并发写入保护、填空多备选答案、Word 图表顺序解析、SM-2 到期日调度）与 v3.0.1（原生另存为保存窗口与应用内模态确认框）的全部优化。
 
             macOS 请选择 Universal DMG。Windows 64 位可选 Setup EXE 或 MSI，Linux 提供 AppImage、DEB 和 RPM。已有题库的用户可先在“云同步与偏好”导出全量备份。
 
